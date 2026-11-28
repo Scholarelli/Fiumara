@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Threading.Channels;
 using Fiumara.Core.Events;
 using Fiumara.Core.Protocol;
@@ -17,11 +19,14 @@ public partial class TorrentHandle : IAsyncDisposable
 
     private readonly TrackerClient _trackerClient;
     private readonly TorrentInfo _torrent;
+    private readonly byte[] _infoHash;
     private readonly PieceStorage _storage;
     private readonly Uploader _uploader;
+    private PeerListener? _listener;
     private Task? _ticker;
 
     private readonly PeerSwarm _swarm;
+    private readonly ILoggerFactory _loggers;
     private readonly ILogger<TorrentHandle> _logger;
     private readonly FiumaraOptions _options;
     private readonly TimeProvider _timeProvider;
@@ -31,6 +36,10 @@ public partial class TorrentHandle : IAsyncDisposable
 
     public TorrentState State => _state;
 
+    // The port peers can connect to, and the one announced to the tracker. Null before StartAsync, and when the port
+    // could not be bound: the engine then works only on the connections it opens.
+    public int? ListenPort => _listener?.Port;
+
     public Task Completion => _eventLoop
                               ?? throw new InvalidOperationException("TorrentHandle has not been started.");
 
@@ -38,16 +47,17 @@ public partial class TorrentHandle : IAsyncDisposable
         TimeProvider? timeProvider = null)
     {
         _torrent = torrent;
+        _infoHash = [.. torrent.InfoHash];
         _options = options ?? FiumaraOptions.Default;
         _options.Validate();
 
-        var loggers = loggerFactory ?? NullLoggerFactory.Instance;
+        var loggers = _loggers = loggerFactory ?? NullLoggerFactory.Instance;
         _logger = loggers.CreateLogger<TorrentHandle>();
         _timeProvider = timeProvider ?? TimeProvider.System;
 
         _swarm = new PeerSwarm(_torrent.InfoHash, _torrent.PieceCount, _eventChannel.Writer, _options, loggers, _timeProvider);
 
-        _trackerClient = new TrackerClient(PeerSwarm.PeerId, _options.ListenPort);
+        _trackerClient = new TrackerClient(PeerSwarm.PeerId);
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
         _storage = new PieceStorage(_options.DownloadPath, _torrent.PieceLength);
@@ -60,14 +70,49 @@ public partial class TorrentHandle : IAsyncDisposable
         if (_state != TorrentState.NotStarted)
             throw new InvalidOperationException("TorrentHandle can be started only once.");
 
-        var trackerResponse = await _trackerClient.GetPeersAsync(_torrent);
-        trackerResponse.ForEach(endpoint => _swarm.AddEndpoint(endpoint));
+        // Before the announce: a peer that finds us through the tracker must find the port open
+        StartListening();
+        try
+        {
+            var trackerResponse = await _trackerClient.GetPeersAsync(_torrent, ListenPort ?? _options.ListenPort);
+            trackerResponse.ForEach(endpoint => _swarm.AddEndpoint(endpoint));
+        }
+        catch
+        {
+            // Nothing else is running yet, so nothing else would ever close the listener and the peers it let in
+            _listener?.Dispose();
+            _listener = null;
+            CloseArrivals();
+            throw;
+        }
         _swarm.FillOutboundSlots();
 
         _state = TorrentState.Running;
         _ticker = RunTickerAsync(_stopping.Token);
         _eventLoop = Task.Run(RunEventLoopAsync);
     }
+
+    private void StartListening()
+    {
+        var listener = new PeerListener(new IPEndPoint(_options.ListenAddress, _options.ListenPort),
+            Encoding.ASCII.GetBytes(PeerSwarm.PeerId), Route, _options.HandshakeTimeout,
+            _loggers.CreateLogger<PeerListener>());
+        try
+        {
+            listener.Start();
+            _listener = listener;
+        }
+        catch (SocketException e)
+        {
+            // Not a reason to stop: we can still download from, and upload to, the peers we call
+            Log.ListenFailed(_logger, _options.ListenPort, e.Message);
+            listener.Dispose();
+        }
+    }
+
+    // Peers connect for a torrent: today the only one is ours
+    private ChannelWriter<EngineEvent>? Route(byte[] infoHash) =>
+        infoHash.AsSpan().SequenceEqual(_infoHash) ? _eventChannel.Writer : null;
 
     public async Task StopAsync()
     {
@@ -124,12 +169,23 @@ public partial class TorrentHandle : IAsyncDisposable
 
     private async Task ShutDownAsync()
     {
+        // First, so that no peer arrives while the rest closes
+        _listener?.Dispose();
         _eventChannel.Writer.TryComplete();
+        CloseArrivals();
         await _stopping.CancelAsync();
         if (_ticker is not null)
             await _ticker;
         _swarm.DisconnectAll();
         _storage.Dispose();
+    }
+
+    // Peers that connected to us but never reached the loop: nobody else holds their sockets
+    private void CloseArrivals()
+    {
+        while (_eventChannel.Reader.TryRead(out var engineEvent))
+            if (engineEvent is PeerArrived arrived)
+                arrived.Client.Dispose();
     }
 
     private void HandlePeerDisconnect(PeerConnection deadPeer, PeerState state)
@@ -189,6 +245,9 @@ public partial class TorrentHandle : IAsyncDisposable
                     break;
                 case Tick:
                     HandleTick();
+                    break;
+                case PeerArrived arrived:
+                    _swarm.AcceptInbound(arrived.Client, arrived.Endpoint, arrived.RemotePeerId);
                     break;
                 case PeerEvent peerEvent when _swarm.TryGetState(peerEvent.Peer, out var state):
                     await HandlePeerEventAsync(peerEvent, state);
@@ -367,5 +426,9 @@ public partial class TorrentHandle : IAsyncDisposable
         [LoggerMessage(1016, LogLevel.Debug,
             "Discarding the block at offset {Offset} of piece {PieceIndex} from peer {Endpoint}: we are not waiting for it.")]
         public static partial void UnrequestedBlock(ILogger logger, IPEndPoint endpoint, int pieceIndex, int offset);
+
+        [LoggerMessage(1017, LogLevel.Warning,
+            "Could not listen for peers on port {Port} ({Reason}): peers will not be able to connect to us.")]
+        public static partial void ListenFailed(ILogger logger, int port, string reason);
     }
 }

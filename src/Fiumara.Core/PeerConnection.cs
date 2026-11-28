@@ -24,18 +24,31 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     public async Task ConnectAsync(TimeSpan handshakeTimeout, CancellationToken externalToken = default)
     {
         _cts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
-
-
-
         _tcpClient = new TcpClient();
         await _tcpClient.ConnectAsync(endpoint.Address, endpoint.Port, _cts.Token);
-
         _stream = _tcpClient.GetStream();
 
         var remotePeerId = await PerformHandshakeAsync(handshakeTimeout, _cts.Token);
 
         Log.Connected(_logger, endpoint);
-        var token = _cts.Token;
+        Start(remotePeerId);
+    }
+
+    // A connection the peer opened: the listener has already exchanged the handshakes on it
+    public void StartInbound(TcpClient client, byte[] remotePeerId)
+    {
+        _cts = new CancellationTokenSource();
+        _tcpClient = client;
+        _stream = client.GetStream();
+
+        Log.ConnectedToUs(_logger, endpoint);
+        Start(remotePeerId);
+    }
+
+    // From the handshake on, both directions speak the same protocol
+    private void Start(byte[] remotePeerId)
+    {
+        var token = _cts!.Token;
         _engineChannel!.TryWrite(new PeerConnected(this, remotePeerId));
         _ = Task.Run(() => ReceiveMessageAsync(token));
         _ = Task.Run(() => WriteLoopAsync(token), token);
@@ -253,5 +266,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
         [LoggerMessage(3010, LogLevel.Information, "Writing to peer {Endpoint} failed: {Reason}")]
         public static partial void WriteFailed(ILogger logger, IPEndPoint endpoint, string reason);
+
+        [LoggerMessage(3011, LogLevel.Information, "Peer {Endpoint} connected to us.")]
+        public static partial void ConnectedToUs(ILogger logger, IPEndPoint endpoint);
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using Fiumara.Core.Events;
@@ -93,6 +94,7 @@ internal partial class PeerSwarm
     }
 
     private int OutboundCount => _activePeers.Values.Count(state => !state.IsInbound);
+    private int InboundCount => _activePeers.Values.Count(state => state.IsInbound);
 
     // The count comes from the peers we have instead of being kept up to date at every connect and disconnect: a peer
     // that leaves frees a slot only in its own direction, so one that had connected to us makes us call nobody
@@ -112,6 +114,23 @@ internal partial class PeerSwarm
 
             _ = SafeConnectAsync(peer, endpoint);
         }
+    }
+
+    // A peer that connected to us, past the handshakes. Past our limit it is refused; otherwise it joins the swarm like
+    // the peers we call, and like them it is admitted or refused on its peer id once its PeerConnected comes back
+    public void AcceptInbound(TcpClient client, IPEndPoint endpoint, byte[] remotePeerId)
+    {
+        if (InboundCount >= _options.MaxInboundPeers)
+        {
+            Log.InboundLimitReached(_logger, endpoint, _options.MaxInboundPeers);
+            client.Dispose();
+            return;
+        }
+
+        var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
+            _loggers.CreateLogger<PeerConnection>());
+        _activePeers.Add(peer, new PeerState(_pieceCount) { IsInbound = true });
+        peer.StartInbound(client, remotePeerId);
     }
 
     private async Task SafeConnectAsync(PeerConnection peer, IPEndPoint endpoint)
@@ -314,5 +333,9 @@ internal partial class PeerSwarm
 
         [LoggerMessage(2015, LogLevel.Debug, "Closed the connections to {Count} peers.")]
         public static partial void AllPeersClosed(ILogger logger, int count);
+
+        [LoggerMessage(2016, LogLevel.Information,
+            "Peer {Endpoint} connected to us, but {Limit} peers already have. Disconnecting.")]
+        public static partial void InboundLimitReached(ILogger logger, IPEndPoint endpoint, int limit);
     }
 }

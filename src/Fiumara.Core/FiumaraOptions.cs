@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.CompilerServices;
 
 namespace Fiumara.Core;
@@ -6,6 +7,7 @@ namespace Fiumara.Core;
 public interface ISwarmOptions
 {
     int MaxOutboundPeers { get; }
+    int MaxInboundPeers { get; }
     TimeSpan HandshakeTimeout { get; }
     TimeSpan SnubTimeout { get; }
     int UnchokeSlots { get; }
@@ -24,6 +26,9 @@ public record FiumaraOptions : ISwarmOptions
     // Connections we open to the peers the tracker gives, kept at the same time
     public int MaxOutboundPeers { get; init; } = 15;
 
+    // Connections peers open to us, kept at the same time
+    public int MaxInboundPeers { get; init; } = 15;
+
     // Block requests kept in flight per peer
     public int MaxPipelineSize { get; init; } = 3;
 
@@ -40,13 +45,15 @@ public record FiumaraOptions : ISwarmOptions
     public TimeSpan RechokeInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan OptimisticUnchokeInterval { get; init; } = TimeSpan.FromSeconds(30);
 
-    // Port announced to the tracker (nothing listens on it yet)
+    // Where we listen for peers. The port is the one announced to the tracker, and 0 lets the system choose it.
+    public IPAddress ListenAddress { get; init; } = IPAddress.Any;
     public int ListenPort { get; init; } = 6881;
 
     public void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(DownloadPath);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxOutboundPeers);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxInboundPeers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPipelineSize);
         ThrowIfNotPositive(RequestTimeout);
         ThrowIfNotPositive(TickPeriod);
@@ -55,7 +62,8 @@ public record FiumaraOptions : ISwarmOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(UnchokeSlots);
         ThrowIfNotPositive(RechokeInterval);
         ThrowIfNotPositive(OptimisticUnchokeInterval);
-        ArgumentOutOfRangeException.ThrowIfLessThan(ListenPort, 1);
+        ArgumentNullException.ThrowIfNull(ListenAddress);
+        ArgumentOutOfRangeException.ThrowIfNegative(ListenPort);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ListenPort, 65535);
     }
 
