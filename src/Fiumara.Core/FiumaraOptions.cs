@@ -5,7 +5,7 @@ namespace Fiumara.Core;
 
 public interface ISwarmOptions
 {
-    int MaxPeers { get; }
+    int MaxOutboundPeers { get; }
     TimeSpan HandshakeTimeout { get; }
     TimeSpan SnubTimeout { get; }
     int UnchokeSlots { get; }
@@ -21,8 +21,8 @@ public record FiumaraOptions : ISwarmOptions
 
     public string DownloadPath { get; init; } = "download.txt";
 
-    // Peers kept connected at the same time
-    public int MaxPeers { get; init; } = 15;
+    // Connections we open to the peers the tracker gives, kept at the same time
+    public int MaxOutboundPeers { get; init; } = 15;
 
     // Block requests kept in flight per peer
     public int MaxPipelineSize { get; init; } = 3;
@@ -46,7 +46,7 @@ public record FiumaraOptions : ISwarmOptions
     public void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(DownloadPath);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPeers);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxOutboundPeers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPipelineSize);
         ThrowIfNotPositive(RequestTimeout);
         ThrowIfNotPositive(TickPeriod);

@@ -23,6 +23,9 @@ internal sealed class PeerState(int pieceCount)
     public long? SnubbedSince { get; set; }
     public bool IsSnubbed => SnubbedSince.HasValue;
     public bool IsAdmitted => RemotePeerId is not null;
+
+    // Who opened the connection: it cannot be told afterwards, and each direction has its own limit
+    public bool IsInbound { get; init; }
 }
 
 internal sealed record ActivePeer(PeerConnection Connection, PeerState State);
@@ -89,16 +92,19 @@ internal partial class PeerSwarm
         _waitingRoom.Enqueue(endpoint);
     }
 
-    public void ConnectUpTo(int targetCount)
+    private int OutboundCount => _activePeers.Values.Count(state => !state.IsInbound);
+
+    // The count comes from the peers we have instead of being kept up to date at every connect and disconnect: a peer
+    // that leaves frees a slot only in its own direction, so one that had connected to us makes us call nobody
+    public void FillOutboundSlots()
     {
-        for (int i = 0; i < targetCount; i++)
+        while (OutboundCount < _options.MaxOutboundPeers)
         {
             if (!_waitingRoom.TryDequeue(out var endpoint))
             {
                 Log.WaitingRoomEmpty(_logger);
                 break;
             }
-
 
             var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
                 _loggers.CreateLogger<PeerConnection>());
@@ -189,7 +195,7 @@ internal partial class PeerSwarm
     {
         peer.Dispose();
         RemovePeer(peer);
-        ConnectUpTo(1);
+        FillOutboundSlots();
     }
 
     public void BroadcastHave(int pieceIndex)

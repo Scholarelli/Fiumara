@@ -62,7 +62,7 @@ public partial class TorrentHandle : IAsyncDisposable
 
         var trackerResponse = await _trackerClient.GetPeersAsync(_torrent);
         trackerResponse.ForEach(endpoint => _swarm.AddEndpoint(endpoint));
-        _swarm.ConnectUpTo(_options.MaxPeers);
+        _swarm.FillOutboundSlots();
 
         _state = TorrentState.Running;
         _ticker = RunTickerAsync(_stopping.Token);
