@@ -5,7 +5,7 @@ Give it some time, let it grow.
 
 ## Where it stands
 
-- Downloads single-file torrents from the peers an HTTP tracker returns.
+- Downloads single-file torrents from the peers an HTTP tracker returns, and from the peers that connect to it.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
@@ -13,6 +13,9 @@ Give it some time, let it grow.
   touches a piece or lifts a snub.
 - Verifies every piece with SHA-1 and knows which pieces it has (verified and written to disk).
 - Keeps in memory only the pieces in progress: a piece's buffer is released once it is on disk.
+- Listens for peers on `ListenPort` (0 lets the system choose) and announces the port it actually got. It answers a
+  caller's handshake as soon as the info hash says which torrent it wants, and keeps separate limits for the
+  connections it opens and the ones it accepts.
 - Uploads too: sends its bitfield, unchokes the interested peers that give it the most plus an optimistic one (never
   giving a regular slot to a peer that snubs it), and serves their requests by reading the blocks back from disk.
 - Keeps seeding once the download is complete, until the host stops it (Ctrl+C in the CLI) or an error does, such as
@@ -29,7 +32,8 @@ Give it some time, let it grow.
   says how.
 - [x] **Upload on the connections we already have.** Our bitfield, a choker written as a pure function, and
   requests served from disk, with `Cancel` honoured and the queue of a peer we choke dropped.
-- [ ] **Incoming connections.** Listen on `ListenPort` and accept the inbound handshake.
+- [x] **Incoming connections.** A listener outside the event loop reads the caller's handshake up to the info hash
+  and hands the socket to the torrent it names; inbound and outbound peers count against their own limits.
 - [ ] **Resume after a restart.** Hash-check the pieces already on disk at startup.
 
 ### Then: a well-behaved peer
@@ -60,3 +64,4 @@ Give it some time, let it grow.
 - [ ] Magnet links and metadata exchange (BEP 9, BEP 10).
 - [ ] DHT (BEP 5) and peer exchange (BEP 11).
 - [ ] UDP trackers (BEP 15).
+- [ ] NAT traversal (UPnP, NAT-PMP), so that peers outside the local network can reach the listener.
