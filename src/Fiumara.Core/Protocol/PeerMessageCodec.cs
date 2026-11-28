@@ -11,6 +11,10 @@ internal static class PeerMessageCodec
 
     internal const int HandshakeLength = 68;
 
+    // Everything before the peer id: protocol name, reserved bytes and info hash
+    internal const int HandshakeHeaderLength = 48;
+    internal const int PeerIdLength = HandshakeLength - HandshakeHeaderLength;
+
     // Preceded on the wire by its own length, 19
     private static ReadOnlySpan<byte> ProtocolName => "BitTorrent protocol"u8;
 
@@ -172,17 +176,17 @@ internal static class PeerMessageCodec
         return bytes;
     }
 
-    // Checks the shape and that the peer answered for our torrent.
-    // The peer id is returned unchecked: compact tracker responses do not say which one to expect.
-    internal static bool TryDecodeHandshake(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> expectedInfoHash,
-        [NotNullWhen(true)] out byte[]? peerId, [NotNullWhen(false)] out string? error)
+    // Checks the shape and returns the info hash, whatever torrent it names: deciding whether it is one of ours is up
+    // to the caller. BEP 3 lets the side that was called answer as soon as it has read this much, before the peer id.
+    internal static bool TryDecodeHandshakeHeader(ReadOnlySpan<byte> bytes, [NotNullWhen(true)] out byte[]? infoHash,
+        [NotNullWhen(false)] out string? error)
     {
-        peerId = null;
+        infoHash = null;
         error = null;
 
-        if (bytes.Length != HandshakeLength)
+        if (bytes.Length != HandshakeHeaderLength)
         {
-            error = $"Handshake of {bytes.Length} bytes, expected {HandshakeLength}.";
+            error = $"Handshake header of {bytes.Length} bytes, expected {HandshakeHeaderLength}.";
             return false;
         }
 
@@ -192,14 +196,33 @@ internal static class PeerMessageCodec
             return false;
         }
 
-        var infoHash = bytes.Slice(28, 20);
-        if (!infoHash.SequenceEqual(expectedInfoHash))
+        infoHash = bytes.Slice(28, 20).ToArray();
+        return true;
+    }
+
+    // Checks the shape and that the peer answered for our torrent.
+    // The peer id is returned unchecked: compact tracker responses do not say which one to expect.
+    internal static bool TryDecodeHandshake(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> expectedInfoHash,
+        [NotNullWhen(true)] out byte[]? peerId, [NotNullWhen(false)] out string? error)
+    {
+        peerId = null;
+
+        if (bytes.Length != HandshakeLength)
+        {
+            error = $"Handshake of {bytes.Length} bytes, expected {HandshakeLength}.";
+            return false;
+        }
+
+        if (!TryDecodeHandshakeHeader(bytes[..HandshakeHeaderLength], out var infoHash, out error))
+            return false;
+
+        if (!infoHash.AsSpan().SequenceEqual(expectedInfoHash))
         {
             error = "The peer answered for a different torrent.";
             return false;
         }
 
-        peerId = bytes.Slice(48, 20).ToArray();
+        peerId = bytes[HandshakeHeaderLength..].ToArray();
         return true;
     }
 
