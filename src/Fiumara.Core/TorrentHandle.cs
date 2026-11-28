@@ -141,8 +141,9 @@ public partial class TorrentHandle : IAsyncDisposable
 
     private async Task HandleBlockReceived(BlockReceived b)
     {
-        var outcome = _pieceManager.OnBlockReceived(b.PieceIndex, b.Offset, b.Data);
-        if (outcome != BlockOutcome.Rejected)
+        var outcome = _pieceManager.OnBlockReceived(b.Peer, b.PieceIndex, b.Offset, b.Data);
+        // Only the answer to one of our requests shows that the peer is serving us
+        if (outcome is not (BlockOutcome.Rejected or BlockOutcome.Unrequested))
             _swarm.Unsnub(b.Peer);
         Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Data.Length, outcome);
 
@@ -165,6 +166,11 @@ public partial class TorrentHandle : IAsyncDisposable
             case BlockOutcome.Rejected:
                 Log.InvalidBlock(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Data.Length);
                 b.Peer.Disconnect();
+                break;
+            // Not necessarily hostile: a peer that choked us may still answer, and when two peers were asked for a block
+            // the slower answer arrives after the block is complete
+            case BlockOutcome.Unrequested:
+                Log.UnrequestedBlock(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset);
                 break;
         }
     }
@@ -357,5 +363,9 @@ public partial class TorrentHandle : IAsyncDisposable
 
         [LoggerMessage(1015, LogLevel.Information, "The engine has stopped: {State}.")]
         public static partial void EngineStopped(ILogger logger, TorrentState state);
+
+        [LoggerMessage(1016, LogLevel.Debug,
+            "Discarding the block at offset {Offset} of piece {PieceIndex} from peer {Endpoint}: we are not waiting for it.")]
+        public static partial void UnrequestedBlock(ILogger logger, IPEndPoint endpoint, int pieceIndex, int offset);
     }
 }

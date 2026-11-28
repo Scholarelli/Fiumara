@@ -25,7 +25,7 @@ public readonly record struct BlockRequest(int PieceIndex, int Offset, int Lengt
 public enum BlockOutcome
 {
     Rejected,       // invalid piece index, offset or length: the peer is misbehaving
-    Duplicate,      // the block was already completed
+    Unrequested,    // we did not ask this peer for the block, or no longer wait for it: discarded
     Stored,         // saved, but the piece is not complete yet
     PieceVerified,  // the piece is complete and its hash matches
     PieceCorrupted  // the piece is complete but its hash is wrong: its blocks are missing again
@@ -230,7 +230,7 @@ public class PieceManager
         return new BlockRequest(piece.Index, (int)block.Offset, (int)block.Size);
     }
 
-    public BlockOutcome OnBlockReceived(int pieceIndex, int offset, byte[] data)
+    public BlockOutcome OnBlockReceived(PeerConnection sender, int pieceIndex, int offset, byte[] data)
     {
         if (pieceIndex < 0 || pieceIndex >= _pieces.Length) return BlockOutcome.Rejected;
 
@@ -238,11 +238,14 @@ public class PieceManager
         var block = piece.Blocks.FirstOrDefault(b => b.Offset == offset);
         if (block == null || data.Length != block.Size) return BlockOutcome.Rejected;
 
-        // Closes the request whoever it was assigned to: a late answer carries good data too
-        _requests.TryRemove(block, out _);
-        if (block.State == State.Completed) return BlockOutcome.Duplicate;
+        // Only a peer we asked closes the block's requests, even with a late answer: nothing else touches the piece
+        if (!_requests.TryRemove(block, sender)) return BlockOutcome.Unrequested;
 
-        piece.AllocateBuffer();
+        // Requests exist only for missing blocks, and reserving one allocated its piece's buffer
+        if (block.State == State.Completed || piece.Buffer is null)
+            throw new InvalidOperationException(
+                $"Block at offset {offset} of piece {pieceIndex} was requested while completed or without a buffer.");
+
         piece.SaveBlock(offset, data);
         if (!piece.IsComplete()) return BlockOutcome.Stored;
         if (piece.VerifyHash()) return BlockOutcome.PieceVerified;
@@ -251,9 +254,9 @@ public class PieceManager
         return BlockOutcome.PieceCorrupted;
     }
 
-    public IReadOnlyList<(Block Block, PeerConnection Peer)> RemoveExpiredRequests() => _requests.RemoveExpired();
+    public IReadOnlyList<(Block Block, PeerConnection Peer)> RemoveExpiredRequests() => _requests.ExpireOverdueRequests();
 
-    public IReadOnlyList<Block> ReleasePeerRequests(PeerConnection peerConnection) =>
+    public void ReleasePeerRequests(PeerConnection peerConnection) =>
         _requests.RemovePeerPending(peerConnection);
 
     private bool IsFullyRequested(Piece piece) =>

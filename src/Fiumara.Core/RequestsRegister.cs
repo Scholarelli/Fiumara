@@ -1,17 +1,25 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace Fiumara.Core;
 
-// Single source of truth for which blocks are currently requested, from which peer and since when.
+// Single source of truth for which blocks are currently requested, from which peer and since when. It also remembers
+// which peers a missing block was asked from before its request expired: their late answer is still welcome.
 // Not thread-safe: it is meant to be used only from the engine's event loop.
 public class RequestsRegister
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly record struct PendingRequest(PeerConnection Peer, long RequestedAt);
+    private readonly record struct Request(PeerConnection Peer, long RequestedAt);
+
+    private sealed class BlockRequests
+    {
+        public Request? Active;
+        public List<Request> ExpiredFrom = new();
+
+        public bool WasAskedFrom(PeerConnection peer) =>
+            Active?.Peer == peer || ExpiredFrom.Exists(r => r.Peer == peer);
+    }
 
     // Of course blocks are compared by reference
-    private readonly Dictionary<Block, PendingRequest> _pending = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Block, BlockRequests> _requests = new(ReferenceEqualityComparer.Instance);
     private readonly TimeProvider _time;
 
     public TimeSpan Timeout { get; }
@@ -25,44 +33,59 @@ public class RequestsRegister
         _time = timeProvider ?? TimeProvider.System;
     }
 
-    public bool TryAdd(Block block, PeerConnection peer) =>
-        _pending.TryAdd(block, new PendingRequest(peer, _time.GetTimestamp()));
-
-    public bool TryRemove(Block block, [NotNullWhen(true)] out PeerConnection? requestedFrom)
+    public bool TryAdd(Block block, PeerConnection peer)
     {
-        if (_pending.Remove(block, out var request))
+        if (!_requests.TryGetValue(block, out var requests))
         {
-            requestedFrom = request.Peer;
-            return true;
+            requests = new BlockRequests();
+            _requests[block] = requests;
         }
 
-        requestedFrom = null;
-        return false;
+        if (requests.Active is not null) return false;
+
+        requests.Active = new Request(peer, _time.GetTimestamp());
+        return true;
     }
 
-    public bool IsPending(Block block) => _pending.ContainsKey(block);
-
-    public int CountPeerPending(PeerConnection peer) => _pending.Values.Count(r => r.Peer == peer);
-
-    public IReadOnlyList<Block> RemovePeerPending(PeerConnection peer)
+    public bool TryRemove(Block block, PeerConnection sender)
     {
-        var released = _pending.Where(kvp => kvp.Value.Peer == peer).Select(kvp => kvp.Key).ToList();
-        foreach (var block in released)
-            _pending.Remove(block);
+        if (!_requests.TryGetValue(block, out var requests) || !requests.WasAskedFrom(sender))
+            return false;
 
-        return released;
+        return _requests.Remove(block);
     }
 
-    public IReadOnlyList<(Block Block, PeerConnection Peer)> RemoveExpired()
+    public bool IsPending(Block block) => _requests.TryGetValue(block, out var requests) && requests.Active is not null;
+
+    public int CountPeerPending(PeerConnection peer) =>
+        _requests.Values.Count(r => r.Active is { Peer: var activePeer } && activePeer == peer);
+
+    public void RemovePeerPending(PeerConnection peer)
+    {
+        foreach(var (_, requests) in _requests)
+        {
+            if (requests.Active is { Peer: var activePeer } && activePeer == peer)
+                requests.Active = null;
+
+            requests.ExpiredFrom.RemoveAll(r => r.Peer == peer);
+        }
+    }
+
+    public IReadOnlyList<(Block Block, PeerConnection Peer)> ExpireOverdueRequests()
     {
         var now = _time.GetTimestamp();
-        var expired = _pending
-            .Where(kvp => _time.GetElapsedTime(kvp.Value.RequestedAt, now) > Timeout)
-            .Select(kvp => (Block: kvp.Key, kvp.Value.Peer))
-            .ToList();
+        var expired = new List<(Block Block, PeerConnection Peer)>();
 
-        foreach (var (block, _) in expired)
-            _pending.Remove(block);
+        // Only a field of each entry changes, never the dictionary itself: it is safe to do it while iterating
+        foreach (var (block, requests) in _requests)
+        {
+            if (requests.Active is not { } active || _time.GetElapsedTime(active.RequestedAt, now) <= Timeout)
+                continue;
+
+            expired.Add((block, active.Peer));
+            requests.ExpiredFrom.Add(active);
+            requests.Active = null;
+        }
 
         return expired;
     }

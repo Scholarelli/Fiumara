@@ -9,6 +9,8 @@ Give it some time, let it grow.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
+- Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
+  touches a piece or lifts a snub.
 - Verifies every piece with SHA-1 and knows which pieces it has (verified and written to disk).
 - Keeps in memory only the pieces in progress: a piece's buffer is released once it is on disk.
 - Uploads too: sends its bitfield, unchokes the interested peers that give it the most plus an optimistic one (never
