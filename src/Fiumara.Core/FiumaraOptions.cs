@@ -52,6 +52,10 @@ public record FiumaraOptions : ISwarmOptions
     // How long to wait before announcing again to a tracker that did not answer, or refused the announce
     public TimeSpan TrackerRetryInterval { get; init; } = TimeSpan.FromMinutes(5);
 
+    // How long stopping waits for the tracker to hear that we are leaving: a tracker that does not answer must not
+    // hold up the shutdown
+    public TimeSpan TrackerStoppedTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
     public void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(DownloadPath);
@@ -69,6 +73,7 @@ public record FiumaraOptions : ISwarmOptions
         ArgumentOutOfRangeException.ThrowIfNegative(ListenPort);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ListenPort, 65535);
         ThrowIfNotPositive(TrackerRetryInterval);
+        ThrowIfNotPositive(TrackerStoppedTimeout);
     }
 
     private static void ThrowIfNotPositive(TimeSpan value, [CallerArgumentExpression(nameof(value))] string? name = null)

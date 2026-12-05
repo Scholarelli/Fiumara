@@ -201,7 +201,30 @@ public partial class TorrentHandle : IAsyncDisposable
         if (_ticker is not null)
             await _ticker;
         _swarm.DisconnectAll();
+        // Once the peers are gone, so that the numbers are final
+        if (_announcer.TrackerKnowsUs)
+            await AnnounceStoppedAsync();
         _storage.Dispose();
+    }
+
+    // So that the tracker stops handing out our address. One attempt only, and a short one: when it fails, the tracker
+    // forgets us anyway after a while.
+    private async Task AnnounceStoppedAsync()
+    {
+        using var timeout = new CancellationTokenSource(_options.TrackerStoppedTimeout);
+        try
+        {
+            await _trackerClient.AnnounceAsync(_torrent, CreateAnnounce(AnnounceEvent.Stopped), timeout.Token);
+            Log.StoppedAnnounced(_logger);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            Log.StoppedAnnounceFailed(_logger, $"no answer within {_options.TrackerStoppedTimeout}");
+        }
+        catch (Exception e)
+        {
+            Log.StoppedAnnounceFailed(_logger, e.Message);
+        }
     }
 
     // Peers that connected to us but never reached the loop: nobody else holds their sockets
@@ -519,5 +542,12 @@ public partial class TorrentHandle : IAsyncDisposable
 
         [LoggerMessage(1020, LogLevel.Warning, "Our {Announce} announce failed ({Reason}): retrying in {RetryInterval}.")]
         public static partial void AnnounceFailed(ILogger logger, string announce, string reason, TimeSpan retryInterval);
+
+        [LoggerMessage(1021, LogLevel.Information, "The tracker knows we have stopped.")]
+        public static partial void StoppedAnnounced(ILogger logger);
+
+        [LoggerMessage(1022, LogLevel.Warning,
+            "Could not tell the tracker that we have stopped ({Reason}): it may give out our address for a while.")]
+        public static partial void StoppedAnnounceFailed(ILogger logger, string reason);
     }
 }
