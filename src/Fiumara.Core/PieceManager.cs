@@ -154,6 +154,9 @@ public class PieceManager
 
     public bool HasAllPieces => _haveCount == _pieces.Length;
 
+    // The bytes of the pieces we do not have yet: what the tracker calls left
+    public long BytesLeft => _pieces.Where(p => !Has(p.Index)).Sum(p => p.Size);
+
     public bool IsMissingAnyOf(bool[] pieces)
     {
         for (var i = 0; i < _states.Length; i++)

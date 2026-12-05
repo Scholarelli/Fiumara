@@ -74,8 +74,11 @@ public partial class TorrentHandle : IAsyncDisposable
         StartListening();
         try
         {
-            var trackerResponse = await _trackerClient.GetPeersAsync(_torrent, ListenPort ?? _options.ListenPort);
-            trackerResponse.ForEach(endpoint => _swarm.AddEndpoint(endpoint));
+            var request = new AnnounceRequest(AnnounceEvent.Started, ListenPort ?? _options.ListenPort, 0, 0,
+                _pieceManager.BytesLeft);
+            var trackerResponse = await _trackerClient.AnnounceAsync(_torrent, request);
+            foreach (var endpoint in trackerResponse.Peers)
+                _swarm.AddEndpoint(endpoint);
         }
         catch
         {
