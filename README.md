@@ -12,6 +12,12 @@ Give it some time, let it grow.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
 - Verifies every piece with SHA-1 and knows which pieces it has (verified and written to disk).
+- Resumes after a restart: at startup it hash-checks the pieces an earlier run left in the file and keeps those that
+  match, so a complete file makes it a seeder from the start.
+- Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed`
+  as soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what
+  it uploaded and verified during this run, and what is left. A tracker that fails or refuses it is asked again every
+  5 minutes, and does not stop the engine.
 - Keeps in memory only the pieces in progress: a piece's buffer is released once it is on disk.
 - Listens for peers on `ListenPort` (0 lets the system choose) and announces the port it actually got. It answers a
   caller's handshake as soon as the info hash says which torrent it wants, and keeps separate limits for the
@@ -34,7 +40,7 @@ Give it some time, let it grow.
   requests served from disk, with `Cancel` honoured and the queue of a peer we choke dropped.
 - [x] **Incoming connections.** A listener outside the event loop reads the caller's handshake up to the info hash
   and hands the socket to the torrent it names; inbound and outbound peers count against their own limits.
-- [ ] **Resume after a restart.** Hash-check the pieces already on disk at startup.
+- [x] **Resume after a restart.** Hash-check the pieces already on disk at startup.
 
 ### Then: a well-behaved peer
 
@@ -42,8 +48,10 @@ Give it some time, let it grow.
 - [ ] **Choking, the finer points.** Once we have everything, rank peers by what we send them (or take turns);
   unchoke at once a peer that becomes interested while a slot is free; favour newcomers for the optimistic slot.
 - [ ] **Missing timeouts.** TCP connect, sending keep-alives, dropping silent peers, peers that choke us forever.
-- [ ] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
+- [x] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
   send the `started`/`completed`/`stopped` events.
+- [ ] **A peer list.** Remember the peers we dropped and why: every tracker answer lists them again, and today we call
+  back ourselves and the peers that misbehaved.
 - [ ] **Options.** Reject a `TickPeriod` above what `PeriodicTimer` accepts.
 
 ### Later: a session above the torrents
