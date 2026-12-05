@@ -13,6 +13,10 @@ internal sealed record TickerFailed(Exception Error) : EngineEvent;
 // A peer connected to us and the handshakes are done: the socket is the torrent's to adopt or to close
 internal sealed record PeerArrived(TcpClient Client, IPEndPoint Endpoint, byte[] RemotePeerId) : EngineEvent;
 
+// The tracker's answer to an announce, or why there is none
+internal sealed record TrackerAnswered(AnnounceEvent Event, AnnounceResponse Response) : EngineEvent;
+internal sealed record AnnounceFailed(AnnounceEvent Event, string Reason) : EngineEvent;
+
 public abstract record PeerEvent(PeerConnection Peer) : EngineEvent;
 
 public record PeerConnected(PeerConnection Peer, byte[] RemotePeerId) : PeerEvent(Peer);

@@ -18,6 +18,12 @@ public partial class TorrentHandle : IAsyncDisposable
     private readonly PieceManager _pieceManager;
 
     private readonly TrackerClient _trackerClient;
+    private readonly Announcer _announcer;
+
+    // Since the started announce, what the tracker hears: verified pieces only, and the blocks we sent
+    private long _bytesDownloaded;
+    private long _bytesUploaded;
+
     private readonly TorrentInfo _torrent;
     private readonly byte[] _infoHash;
     private readonly PieceStorage _storage;
@@ -58,6 +64,7 @@ public partial class TorrentHandle : IAsyncDisposable
         _swarm = new PeerSwarm(_torrent.InfoHash, _torrent.PieceCount, _eventChannel.Writer, _options, loggers, _timeProvider);
 
         _trackerClient = new TrackerClient(PeerSwarm.PeerId);
+        _announcer = new Announcer(_options.TrackerRetryInterval, _timeProvider);
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
         _storage = new PieceStorage(_options.DownloadPath, _torrent.PieceLength);
@@ -82,25 +89,8 @@ public partial class TorrentHandle : IAsyncDisposable
             throw;
         }
 
-        // Before the announce: a peer that finds us through the tracker must find the port open
+        // Before the loop's first announce: a peer that finds us through the tracker must find the port open
         StartListening();
-        try
-        {
-            var request = new AnnounceRequest(AnnounceEvent.Started, ListenPort ?? _options.ListenPort, 0, 0,
-                _pieceManager.BytesLeft);
-            var trackerResponse = await _trackerClient.AnnounceAsync(_torrent, request);
-            foreach (var endpoint in trackerResponse.Peers)
-                _swarm.AddEndpoint(endpoint);
-        }
-        catch
-        {
-            // Nothing else is running yet, so nothing else would ever close the listener and the peers it let in
-            _listener?.Dispose();
-            _listener = null;
-            CloseArrivals();
-            throw;
-        }
-        _swarm.FillOutboundSlots();
 
         _state = TorrentState.Running;
         _ticker = RunTickerAsync(_stopping.Token);
@@ -222,6 +212,46 @@ public partial class TorrentHandle : IAsyncDisposable
                 arrived.Client.Dispose();
     }
 
+    private void AnnounceIfDue()
+    {
+        if (_announcer.TryBegin() is { } announceEvent)
+            _ = AnnounceAsync(CreateAnnounce(announceEvent));
+    }
+
+    private AnnounceRequest CreateAnnounce(AnnounceEvent announceEvent) =>
+        new(announceEvent, ListenPort ?? _options.ListenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
+
+    // Outside the loop, like every wait on the network: the answer comes back as an event
+    private async Task AnnounceAsync(AnnounceRequest request)
+    {
+        try
+        {
+            var response = await _trackerClient.AnnounceAsync(_torrent, request, _stopping.Token);
+            _eventChannel.Writer.TryWrite(new TrackerAnswered(request.Event, response));
+        }
+        catch (Exception) when (_stopping.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
+        {
+            _eventChannel.Writer.TryWrite(new AnnounceFailed(request.Event, e.Message));
+        }
+    }
+
+    private void OnTrackerAnswered(TrackerAnswered answered)
+    {
+        _announcer.OnAnswered(answered.Response.Interval);
+        Log.Announced(_logger, Describe(answered.Event), answered.Response.Peers.Count, answered.Response.Interval);
+        foreach (var endpoint in answered.Response.Peers)
+            _swarm.AddEndpoint(endpoint);
+        _swarm.FillOutboundSlots();
+        // Completed may be waiting for this answer
+        AnnounceIfDue();
+    }
+
+    private static string Describe(AnnounceEvent announceEvent) =>
+        announceEvent is AnnounceEvent.None ? "regular" : announceEvent.ToString().ToLowerInvariant();
+
     private void HandlePeerDisconnect(PeerConnection deadPeer, PeerState state)
     {
         _pieceManager.ReleasePeerRequests(deadPeer);
@@ -246,9 +276,14 @@ public partial class TorrentHandle : IAsyncDisposable
                            ?? throw new InvalidOperationException($"Piece {piece.Index} has no buffer to write.");
                 await _storage.WritePieceAsync(piece.Index, data);
                 _pieceManager.OnPieceWritten(piece.Index);
+                _bytesDownloaded += piece.Size;
                 _swarm.BroadcastHave(piece.Index);
                 if (_pieceManager.HasAllPieces)
+                {
                     Log.DownloadComplete(_logger, _torrent.PieceCount, _options.DownloadPath);
+                    _announcer.OnDownloadCompleted();
+                    AnnounceIfDue();
+                }
                 break;
             case BlockOutcome.PieceCorrupted:
                 Log.PieceCorrupted(_logger, b.PieceIndex);
@@ -268,6 +303,7 @@ public partial class TorrentHandle : IAsyncDisposable
 
     private async Task ProcessEventsAsync()
     {
+        AnnounceIfDue();
         await foreach (var engineEvent in _eventChannel.Reader.ReadAllAsync())
         {
             switch (engineEvent)
@@ -283,6 +319,13 @@ public partial class TorrentHandle : IAsyncDisposable
                 case PeerArrived arrived:
                     _swarm.AcceptInbound(arrived.Client, arrived.Endpoint, arrived.RemotePeerId);
                     break;
+                case TrackerAnswered answered:
+                    OnTrackerAnswered(answered);
+                    break;
+                case AnnounceFailed failed:
+                    _announcer.OnFailed();
+                    Log.AnnounceFailed(_logger, Describe(failed.Event), failed.Reason, _options.TrackerRetryInterval);
+                    break;
                 case PeerEvent peerEvent when _swarm.TryGetState(peerEvent.Peer, out var state):
                     await HandlePeerEventAsync(peerEvent, state);
                     break;
@@ -295,6 +338,7 @@ public partial class TorrentHandle : IAsyncDisposable
 
     private void HandleTick()
     {
+        AnnounceIfDue();
         foreach (var (_, peer) in _pieceManager.RemoveExpiredRequests())
             _swarm.Snub(peer);
         _swarm.DisconnectExpiredSnubs();
@@ -372,6 +416,7 @@ public partial class TorrentHandle : IAsyncDisposable
                 _uploader.OnCancel(state, c.Request);
                 break;
             case BlockSent s:
+                _bytesUploaded += s.Length;
                 await _uploader.OnBlockSentAsync(s.Peer, state, s.Length);
                 break;
             case InterestedStateChanged i:
@@ -467,5 +512,12 @@ public partial class TorrentHandle : IAsyncDisposable
 
         [LoggerMessage(1018, LogLevel.Information, "Found {Count} of {PieceCount} pieces already in {Path}.")]
         public static partial void PiecesRestored(ILogger logger, int count, int pieceCount, string path);
+
+        [LoggerMessage(1019, LogLevel.Information,
+            "The tracker answered our {Announce} announce with {PeerCount} peers and an interval of {Interval}.")]
+        public static partial void Announced(ILogger logger, string announce, int peerCount, TimeSpan interval);
+
+        [LoggerMessage(1020, LogLevel.Warning, "Our {Announce} announce failed ({Reason}): retrying in {RetryInterval}.")]
+        public static partial void AnnounceFailed(ILogger logger, string announce, string reason, TimeSpan retryInterval);
     }
 }

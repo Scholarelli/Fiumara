@@ -49,6 +49,9 @@ public record FiumaraOptions : ISwarmOptions
     public IPAddress ListenAddress { get; init; } = IPAddress.Any;
     public int ListenPort { get; init; } = 6881;
 
+    // How long to wait before announcing again to a tracker that did not answer, or refused the announce
+    public TimeSpan TrackerRetryInterval { get; init; } = TimeSpan.FromMinutes(5);
+
     public void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(DownloadPath);
@@ -65,6 +68,7 @@ public record FiumaraOptions : ISwarmOptions
         ArgumentNullException.ThrowIfNull(ListenAddress);
         ArgumentOutOfRangeException.ThrowIfNegative(ListenPort);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ListenPort, 65535);
+        ThrowIfNotPositive(TrackerRetryInterval);
     }
 
     private static void ThrowIfNotPositive(TimeSpan value, [CallerArgumentExpression(nameof(value))] string? name = null)
