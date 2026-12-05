@@ -201,7 +201,8 @@ public partial class TorrentHandle : IAsyncDisposable
         if (_ticker is not null)
             await _ticker;
         _swarm.DisconnectAll();
-        // Once the peers are gone, so that the numbers are final
+        // The numbers are final as soon as the loop stops, but the peers go first: nothing serves them any more, and they
+        // should not wait on the tracker
         if (_announcer.TrackerKnowsUs)
             await AnnounceStoppedAsync();
         _storage.Dispose();
