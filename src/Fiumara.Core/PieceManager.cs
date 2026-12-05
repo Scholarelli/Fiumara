@@ -92,6 +92,13 @@ public class Piece
             block.State = State.Missing;
         }
     }
+
+    // A piece found whole on disk: every block is there, and none is held in memory
+    public void MarkComplete()
+    {
+        foreach (var block in Blocks)
+            block.State = State.Completed;
+    }
 }
 
 public class PieceManager
@@ -175,6 +182,23 @@ public class PieceManager
         _states[pieceIndex] = PieceState.Have;
         _haveCount++;
         _pieces[pieceIndex].ReleaseBuffer();
+    }
+
+    // A piece an earlier run left on disk: ours if its bytes match its hash, missing otherwise. Only at startup, before
+    // any block is requested.
+    public bool TryRestorePiece(int pieceIndex, ReadOnlySpan<byte> data)
+    {
+        if (Has(pieceIndex))
+            throw new InvalidOperationException($"Piece {pieceIndex} was restored twice.");
+
+        var piece = _pieces[pieceIndex];
+        if (data.Length != piece.Size || !SHA1.HashData(data).AsSpan().SequenceEqual(piece.ExpectedHash))
+            return false;
+
+        piece.MarkComplete();
+        _states[pieceIndex] = PieceState.Have;
+        _haveCount++;
+        return true;
     }
 
     [Conditional("DEBUG")]

@@ -44,6 +44,13 @@ internal sealed class PieceStorage(string path, long pieceLength) : IDisposable
         return block;
     }
 
+    // What an earlier run left on disk: 0 when there is no file yet
+    public long ExistingLength()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return File.Exists(path) ? new FileInfo(path).Length : 0;
+    }
+
     private SafeFileHandle Handle => _handle ??= File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
         FileShare.ReadWrite, FileOptions.Asynchronous);
 

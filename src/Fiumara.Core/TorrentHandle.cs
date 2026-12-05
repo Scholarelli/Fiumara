@@ -70,6 +70,18 @@ public partial class TorrentHandle : IAsyncDisposable
         if (_state != TorrentState.NotStarted)
             throw new InvalidOperationException("TorrentHandle can be started only once.");
 
+        try
+        {
+            await RestorePiecesAsync();
+        }
+        catch
+        {
+            // Nothing else is open yet, and nothing else would ever close the file
+            _storage.Dispose();
+            _state = TorrentState.Failed;
+            throw;
+        }
+
         // Before the announce: a peer that finds us through the tracker must find the port open
         StartListening();
         try
@@ -93,6 +105,25 @@ public partial class TorrentHandle : IAsyncDisposable
         _state = TorrentState.Running;
         _ticker = RunTickerAsync(_stopping.Token);
         _eventLoop = Task.Run(RunEventLoopAsync);
+    }
+
+    // What an earlier run left on disk counts as ours once its hash matches: we neither download it again nor report it
+    // as left. Pieces lie in the file in order, so the first one the file does not hold whole ends the check.
+    private async Task RestorePiecesAsync()
+    {
+        var fileLength = _storage.ExistingLength();
+        var restored = 0;
+        for (var i = 0; i < _torrent.PieceCount; i++)
+        {
+            var size = (int)_pieceManager.GetPiece(i).Size;
+            if (i * _torrent.PieceLength + size > fileLength)
+                break;
+            if (_pieceManager.TryRestorePiece(i, await _storage.ReadBlockAsync(i, 0, size)))
+                restored++;
+        }
+
+        if (fileLength > 0)
+            Log.PiecesRestored(_logger, restored, _torrent.PieceCount, _options.DownloadPath);
     }
 
     private void StartListening()
@@ -433,5 +464,8 @@ public partial class TorrentHandle : IAsyncDisposable
         [LoggerMessage(1017, LogLevel.Warning,
             "Could not listen for peers on port {Port} ({Reason}): peers will not be able to connect to us.")]
         public static partial void ListenFailed(ILogger logger, int port, string reason);
+
+        [LoggerMessage(1018, LogLevel.Information, "Found {Count} of {PieceCount} pieces already in {Path}.")]
+        public static partial void PiecesRestored(ILogger logger, int count, int pieceCount, string path);
     }
 }
