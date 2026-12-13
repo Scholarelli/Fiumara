@@ -16,7 +16,7 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         if (Validate(request) is { } problem)
         {
             Log.InvalidRequest(logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length, problem);
-            peer.Disconnect();
+            peer.Disconnect(DisconnectReason.Misbehaved);
             return;
         }
 

@@ -10,6 +10,17 @@ using Microsoft.Extensions.Logging;
 
 namespace Fiumara.Core;
 
+// Why a connection ended, as far as we can tell: it decides whether, and when, we call the peer again
+public enum DisconnectReason
+{
+    Lost,           // nobody gave a reason: the peer or the network closed the connection
+    Unreachable,    // the call or the handshake failed
+    Misbehaved,     // it broke the protocol, or sent or asked for blocks that make no sense
+    Snubbing,       // it left our requests unanswered for too long
+    Self,           // the peer was us
+    DuplicatePeerId // the peer is already connected through another address
+}
+
 public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string peerId, ChannelWriter<EngineEvent> engineChannel, int piecesCount, ILogger<PeerConnection> logger) : IDisposable
 {
     public IPEndPoint Endpoint => endpoint;
@@ -87,7 +98,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                         continue;
                     case > PeerMessageCodec.MaxFrameLength:
                         Log.FrameTooLarge(_logger, endpoint, messageLength, PeerMessageCodec.MaxFrameLength);
-                        Disconnect();
+                        Disconnect(DisconnectReason.Misbehaved);
                         return;
                 }
 
@@ -97,14 +108,14 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                 if (!PeerMessageCodec.TryDecode(messageBuffer, out var decodedMessage, out var error))
                 {
                     Log.MalformedMessage(_logger, endpoint, error);
-                    Disconnect();
+                    Disconnect(DisconnectReason.Misbehaved);
                     return;
                 }
 
                 if (decodedMessage is PeerMessage.Bitfield && receivedAnyMessage)
                 {
                     Log.LateBitfield(_logger, endpoint);
-                    Disconnect();
+                    Disconnect(DisconnectReason.Misbehaved);
                     return;
                 }
                 receivedAnyMessage = true;
@@ -156,7 +167,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         if (!PeerMessageCodec.TryExpandBitfield(bits, piecesCount, out var pieces, out var error))
         {
             Log.InvalidBitfield(_logger, endpoint, error);
-            Disconnect();
+            Disconnect(DisconnectReason.Misbehaved);
             return null;
         }
 
@@ -169,7 +180,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         if (pieceIndex >= piecesCount)
         {
             Log.HaveOutOfRange(_logger, endpoint, pieceIndex, piecesCount);
-            Disconnect();
+            Disconnect(DisconnectReason.Misbehaved);
             return null;
         }
 
@@ -208,13 +219,19 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         catch (Exception e)
         {
             Log.WriteFailed(_logger, endpoint, e.Message);
-            Disconnect();
+            Disconnect(DisconnectReason.Lost);
         }
     }
 
+    // The receive loop, the write loop and the engine can all disconnect the peer at once: the first reason given wins,
+    // and Lost is no reason at all, so any other replaces it
+    private int _disconnectReason = (int)DisconnectReason.Lost;
+    public DisconnectReason DisconnectReason => (DisconnectReason)Volatile.Read(ref _disconnectReason);
+
     private int _disposed;
-    public void Disconnect()
+    public void Disconnect(DisconnectReason reason)
     {
+        Interlocked.CompareExchange(ref _disconnectReason, (int)reason, (int)DisconnectReason.Lost);
         if(Volatile.Read(ref _disposed) == 1)
             return;
         _outbox.Writer.TryComplete();

@@ -142,6 +142,7 @@ internal partial class PeerSwarm
         catch (Exception ex)
         {
             Log.ConnectFailed(_logger, endpoint, ex.Message);
+            peer.Disconnect(DisconnectReason.Unreachable);
 
             // Let the handle clean up the dead peer and optionally spawn a replacement
             _eventChannel.TryWrite(new PeerDisconnected(peer));
@@ -176,10 +177,11 @@ internal partial class PeerSwarm
                 continue;
 
             Log.SnubTimedOut(_logger, peer.Endpoint, _options.SnubTimeout);
-            peer.Disconnect();
+            peer.Disconnect(DisconnectReason.Snubbing);
         }
     }
 
+    // A peer refused is disconnected here, so that it carries the reason like every other peer that leaves
     public bool TryAdmit(PeerConnection peer, byte[] remotePeerId)
     {
         if (!TryGetState(peer, out var state))
@@ -188,12 +190,14 @@ internal partial class PeerSwarm
         if (remotePeerId.AsSpan().SequenceEqual(PeerIdBytes))
         {
             Log.SelfConnection(_logger, peer.Endpoint);
+            peer.Disconnect(DisconnectReason.Self);
             return false;
         }
 
         if (_activePeers.Values.Any(other => other.RemotePeerId is { } id && id.AsSpan().SequenceEqual(remotePeerId)))
         {
             Log.DuplicatePeerId(_logger, peer.Endpoint);
+            peer.Disconnect(DisconnectReason.DuplicatePeerId);
             return false;
         }
 

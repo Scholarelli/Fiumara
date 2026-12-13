@@ -314,7 +314,7 @@ public partial class TorrentHandle : IAsyncDisposable
                 break;
             case BlockOutcome.Rejected:
                 Log.InvalidBlock(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Data.Length);
-                b.Peer.Disconnect();
+                b.Peer.Disconnect(DisconnectReason.Misbehaved);
                 break;
             // Not necessarily hostile: a peer that choked us may still answer, and when two peers were asked for a block
             // the slower answer arrives after the block is complete
