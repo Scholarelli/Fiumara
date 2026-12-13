@@ -23,6 +23,9 @@ internal sealed class PeerState(int pieceCount)
     public byte[]? RemotePeerId { get; set; }
     public long? SnubbedSince { get; set; }
     public bool IsSnubbed => SnubbedSince.HasValue;
+
+    // Since the last block either way, or since the peer was admitted
+    public long IdleSince { get; set; }
     public bool IsAdmitted => RemotePeerId is not null;
 
     // Who opened the connection: it cannot be told afterwards, and each direction has its own limit
@@ -162,6 +165,28 @@ internal partial class PeerSwarm
         }
     }
 
+    // A block that answered one of our requests, or one we sent: the connection is of use to one side at least
+    public void OnBlockExchanged(PeerConnection peer)
+    {
+        if (TryGetState(peer, out var state))
+            state.IdleSince = _timeProvider.GetTimestamp();
+    }
+
+    // A choke that never ends, two peers that choke each other, two peers with nothing to trade: whatever the cause, the
+    // slot can do better with another peer
+    public void DisconnectIdlePeers()
+    {
+        var now = _timeProvider.GetTimestamp();
+        foreach (var (peer, state) in _activePeers)
+        {
+            if (!state.IsAdmitted || _timeProvider.GetElapsedTime(state.IdleSince, now) <= _options.IdleTimeout)
+                continue;
+
+            Log.IdleTimedOut(_logger, peer.Endpoint, _options.IdleTimeout);
+            peer.Disconnect(DisconnectReason.Idle);
+        }
+    }
+
     // A peer refused is disconnected here, so that it carries the reason like every other peer that leaves
     public bool TryAdmit(PeerConnection peer, byte[] remotePeerId)
     {
@@ -183,6 +208,7 @@ internal partial class PeerSwarm
         }
 
         state.RemotePeerId = remotePeerId;
+        state.IdleSince = _timeProvider.GetTimestamp();
         return true;
     }
 
@@ -333,5 +359,9 @@ internal partial class PeerSwarm
 
         [LoggerMessage(2018, LogLevel.Information, "Peer {Endpoint} left ({Reason}): we stop calling it.")]
         public static partial void NoMoreCalls(ILogger logger, IPEndPoint endpoint, DisconnectReason reason);
+
+        [LoggerMessage(2019, LogLevel.Information,
+            "No block went either way with peer {Endpoint} for {Timeout}. Disconnecting.")]
+        public static partial void IdleTimedOut(ILogger logger, IPEndPoint endpoint, TimeSpan timeout);
     }
 }

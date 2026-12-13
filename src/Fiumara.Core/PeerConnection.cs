@@ -18,6 +18,7 @@ public enum DisconnectReason
     Unreachable,    // the call or the handshake failed
     Misbehaved,     // it broke the protocol, or sent or asked for blocks that make no sense
     Snubbing,       // it left our requests unanswered for too long
+    Idle,           // no block went either way for too long: the connection was of no use to either side
     Self,           // the peer was us
     DuplicatePeerId // the peer is already connected through another address
 }

@@ -10,6 +10,7 @@ internal sealed class PeerList(TimeProvider timeProvider)
     // serve us
     public static readonly TimeSpan LostPause = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan SnubbingPause = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan IdlePause = TimeSpan.FromMinutes(10);
 
     // A peer we could not reach waits longer after each failure, and the last one makes us stop calling it
     public static readonly TimeSpan UnreachablePause = TimeSpan.FromMinutes(1);
@@ -70,6 +71,8 @@ internal sealed class PeerList(TimeProvider timeProvider)
         // A silent connection may have died on the way without either side closing it
         DisconnectReason.Lost or DisconnectReason.Silent => LostPause,
         DisconnectReason.Snubbing => SnubbingPause,
+        // Whatever kept the blocks from flowing, a choke or nothing to trade, takes a while to change
+        DisconnectReason.Idle => IdlePause,
         DisconnectReason.Unreachable when connectFailures < MaxConnectFailures => UnreachablePause * connectFailures,
         DisconnectReason.Unreachable => null,
         // Calling again would only find the same peer: the one that misbehaved, ourselves, or a peer we already have

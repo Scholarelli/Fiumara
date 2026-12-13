@@ -288,7 +288,10 @@ public partial class TorrentHandle : IAsyncDisposable
         var outcome = _pieceManager.OnBlockReceived(b.Peer, b.PieceIndex, b.Offset, b.Data);
         // Only the answer to one of our requests shows that the peer is serving us
         if (outcome is not (BlockOutcome.Rejected or BlockOutcome.Unrequested))
+        {
             _swarm.Unsnub(b.Peer);
+            _swarm.OnBlockExchanged(b.Peer);
+        }
         Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Data.Length, outcome);
 
         switch (outcome)
@@ -367,6 +370,7 @@ public partial class TorrentHandle : IAsyncDisposable
         foreach (var (_, peer) in _pieceManager.RemoveExpiredRequests())
             _swarm.Snub(peer);
         _swarm.DisconnectExpiredSnubs();
+        _swarm.DisconnectIdlePeers();
         _swarm.RechokeIfDue();
         AssertAvailability();
         _pieceManager.AssertPieceStates();
@@ -442,6 +446,7 @@ public partial class TorrentHandle : IAsyncDisposable
                 break;
             case BlockSent s:
                 _bytesUploaded += s.Length;
+                _swarm.OnBlockExchanged(s.Peer);
                 await _uploader.OnBlockSentAsync(s.Peer, state, s.Length);
                 break;
             case InterestedStateChanged i:

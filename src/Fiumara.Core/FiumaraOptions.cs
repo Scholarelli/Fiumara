@@ -12,6 +12,7 @@ public interface ISwarmOptions
     TimeSpan HandshakeTimeout { get; }
     TimeSpan PeerTimeout { get; }
     TimeSpan SnubTimeout { get; }
+    TimeSpan IdleTimeout { get; }
     int UnchokeSlots { get; }
     TimeSpan RechokeInterval { get; }
     TimeSpan OptimisticUnchokeInterval { get; }
@@ -49,6 +50,9 @@ public record FiumaraOptions : ISwarmOptions
 
     public TimeSpan SnubTimeout { get; init; } = TimeSpan.FromMinutes(1);
 
+    // How long a connection may go without a block either way, sent or received, before we drop it
+    public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
     public int UnchokeSlots { get; init; } = 4;
     public TimeSpan RechokeInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan OptimisticUnchokeInterval { get; init; } = TimeSpan.FromSeconds(30);
@@ -76,6 +80,7 @@ public record FiumaraOptions : ISwarmOptions
         ThrowIfNotPositive(HandshakeTimeout);
         ThrowIfNotPositive(PeerTimeout);
         ThrowIfNotPositive(SnubTimeout);
+        ThrowIfNotPositive(IdleTimeout);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(UnchokeSlots);
         ThrowIfNotPositive(RechokeInterval);
         ThrowIfNotPositive(OptimisticUnchokeInterval);
