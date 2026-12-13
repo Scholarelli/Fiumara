@@ -10,6 +10,7 @@ public interface ISwarmOptions
     int MaxInboundPeers { get; }
     TimeSpan ConnectTimeout { get; }
     TimeSpan HandshakeTimeout { get; }
+    TimeSpan PeerTimeout { get; }
     TimeSpan SnubTimeout { get; }
     int UnchokeSlots { get; }
     TimeSpan RechokeInterval { get; }
@@ -42,6 +43,10 @@ public record FiumaraOptions : ISwarmOptions
     // How long a peer we call has to answer the call
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    // How long a peer may send nothing at all, not even a keep-alive, before we drop it
+    public TimeSpan PeerTimeout { get; init; } = TimeSpan.FromMinutes(2);
+
     public TimeSpan SnubTimeout { get; init; } = TimeSpan.FromMinutes(1);
 
     public int UnchokeSlots { get; init; } = 4;
@@ -69,6 +74,7 @@ public record FiumaraOptions : ISwarmOptions
         ThrowIfNotPositive(TickPeriod);
         ThrowIfNotPositive(ConnectTimeout);
         ThrowIfNotPositive(HandshakeTimeout);
+        ThrowIfNotPositive(PeerTimeout);
         ThrowIfNotPositive(SnubTimeout);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(UnchokeSlots);
         ThrowIfNotPositive(RechokeInterval);

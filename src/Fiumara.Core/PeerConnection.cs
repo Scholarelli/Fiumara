@@ -14,6 +14,7 @@ namespace Fiumara.Core;
 public enum DisconnectReason
 {
     Lost,           // nobody gave a reason: the peer or the network closed the connection
+    Silent,         // it sent nothing, not even a keep-alive, for too long
     Unreachable,    // the call or the handshake failed
     Misbehaved,     // it broke the protocol, or sent or asked for blocks that make no sense
     Snubbing,       // it left our requests unanswered for too long
@@ -21,7 +22,7 @@ public enum DisconnectReason
     DuplicatePeerId // the peer is already connected through another address
 }
 
-public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string peerId, ChannelWriter<EngineEvent> engineChannel, int piecesCount, ILogger<PeerConnection> logger) : IDisposable
+public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string peerId, ChannelWriter<EngineEvent> engineChannel, int piecesCount, TimeSpan peerTimeout, ILogger<PeerConnection> logger) : IDisposable
 {
     public IPEndPoint Endpoint => endpoint;
     private TcpClient? _tcpClient;
@@ -81,8 +82,10 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     {
         var token = _cts!.Token;
         _engineChannel!.TryWrite(new PeerConnected(this, remotePeerId));
+        Volatile.Write(ref _lastWrite, Stopwatch.GetTimestamp());
         _ = Task.Run(() => ReceiveMessageAsync(token));
         _ = Task.Run(() => WriteLoopAsync(token), token);
+        _ = Task.Run(() => KeepAliveLoopAsync(peerTimeout / 2, token), token);
     }
 
     private async Task<byte[]> PerformHandshakeAsync(CancellationToken cancellationToken)
@@ -101,13 +104,16 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
     private async Task ReceiveMessageAsync(CancellationToken cancellationToken)
     {
+        // Rearmed before each message: a keep-alive is enough to show the peer is still there
+        using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
             var lengthBuffer = new byte[4];
             var receivedAnyMessage = false;
             while (!cancellationToken.IsCancellationRequested && _stream is { CanRead: true })
             {
-                await _stream.ReadExactlyAsync(lengthBuffer, cancellationToken);
+                silence.CancelAfter(peerTimeout);
+                await _stream.ReadExactlyAsync(lengthBuffer, silence.Token);
                 var messageLength = BinaryPrimitives.ReadUInt32BigEndian(lengthBuffer);
                 switch (messageLength)
                 {
@@ -120,7 +126,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                 }
 
                 var messageBuffer = new byte[messageLength];
-                await _stream.ReadExactlyAsync(messageBuffer, cancellationToken);
+                await _stream.ReadExactlyAsync(messageBuffer, silence.Token);
 
                 if (!PeerMessageCodec.TryDecode(messageBuffer, out var decodedMessage, out var error))
                 {
@@ -165,6 +171,11 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         catch (IOException e)
         {
             Log.ConnectionLost(_logger, endpoint, e.Message);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            Log.Silent(_logger, endpoint, peerTimeout);
+            Disconnect(DisconnectReason.Silent);
         }
         catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
         {
@@ -226,6 +237,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
             await foreach (var message in _outbox.Reader.ReadAllAsync(cancellationToken))
             {
                 await _stream!.WriteAsync(PeerMessageCodec.Encode(message), cancellationToken);
+                Volatile.Write(ref _lastWrite, Stopwatch.GetTimestamp());
                 if (message is PeerMessage.Piece piece)
                     _engineChannel!.TryWrite(new BlockSent(this, piece.Data.Length));
             }
@@ -237,6 +249,29 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         {
             Log.WriteFailed(_logger, endpoint, e.Message);
             Disconnect(DisconnectReason.Lost);
+        }
+    }
+
+    private long _lastWrite;
+
+    // Called with half the time we give the peer to show it is still there: a peer with the same rule never drops us
+    private async Task KeepAliveLoopAsync(TimeSpan interval, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                var quiet = Stopwatch.GetElapsedTime(Volatile.Read(ref _lastWrite));
+                if (quiet >= interval)
+                {
+                    Send(new PeerMessage.KeepAlive());
+                    quiet = TimeSpan.Zero;
+                }
+                await Task.Delay(interval - quiet, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
@@ -303,5 +338,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
         [LoggerMessage(3011, LogLevel.Information, "Peer {Endpoint} connected to us.")]
         public static partial void ConnectedToUs(ILogger logger, IPEndPoint endpoint);
+
+        [LoggerMessage(3012, LogLevel.Information, "Peer {Endpoint} sent nothing for {Timeout}. Disconnecting.")]
+        public static partial void Silent(ILogger logger, IPEndPoint endpoint, TimeSpan timeout);
     }
 }

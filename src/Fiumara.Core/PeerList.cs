@@ -67,7 +67,8 @@ internal sealed class PeerList(TimeProvider timeProvider)
 
     private static TimeSpan? PauseAfter(DisconnectReason reason, int connectFailures) => reason switch
     {
-        DisconnectReason.Lost => LostPause,
+        // A silent connection may have died on the way without either side closing it
+        DisconnectReason.Lost or DisconnectReason.Silent => LostPause,
         DisconnectReason.Snubbing => SnubbingPause,
         DisconnectReason.Unreachable when connectFailures < MaxConnectFailures => UnreachablePause * connectFailures,
         DisconnectReason.Unreachable => null,

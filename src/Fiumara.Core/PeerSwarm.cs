@@ -90,7 +90,7 @@ internal partial class PeerSwarm
         while (OutboundCount < _options.MaxOutboundPeers && _peerList.TakeNext() is { } endpoint)
         {
             var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
-                _loggers.CreateLogger<PeerConnection>());
+                _options.PeerTimeout, _loggers.CreateLogger<PeerConnection>());
             _activePeers.Add(peer, new PeerState(_pieceCount));
 
             _ = SafeConnectAsync(peer, endpoint);
@@ -109,7 +109,7 @@ internal partial class PeerSwarm
         }
 
         var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
-            _loggers.CreateLogger<PeerConnection>());
+            _options.PeerTimeout, _loggers.CreateLogger<PeerConnection>());
         _activePeers.Add(peer, new PeerState(_pieceCount) { IsInbound = true });
         peer.StartInbound(client, remotePeerId);
     }
