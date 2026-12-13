@@ -30,7 +30,9 @@ Give it some time, let it grow.
   caller's handshake as soon as the info hash says which torrent it wants, and keeps separate limits for the
   connections it opens and the ones it accepts.
 - Uploads too: sends its bitfield, unchokes the interested peers that give it the most plus an optimistic one (never
-  giving a regular slot to a peer that snubs it), and serves their requests by reading the blocks back from disk.
+  giving a regular slot to a peer that snubs it, and making a peer it never unchoked three times as likely to get the
+  optimistic one), and serves their requests by reading the blocks back from disk. Once it has everything nobody gives
+  it anything, so the interested peers take turns of 30 seconds instead, in the order they started waiting.
 - Keeps seeding once the download is complete, until the host stops it (Ctrl+C in the CLI) or an error does, such as
   a file that can no longer be read: either way peers, ticker and file are closed in order, and `Completion` ends
   with the reason.
@@ -52,8 +54,9 @@ Give it some time, let it grow.
 ### Then: a well-behaved peer
 
 - [x] **Interest.** Be interested in a peer when it has a piece we lack, not when the picker has a free block for it.
-- [ ] **Choking, the finer points.** Once we have everything, rank peers by what we send them (or take turns);
-  unchoke at once a peer that becomes interested while a slot is free; favour newcomers for the optimistic slot.
+- [x] **Choking once we have everything.** The interested peers take turns, and newcomers are favoured for the
+  optimistic slot.
+- [ ] **Choking, the finer points.** Unchoke at once a peer that becomes interested while a slot is free.
 - [x] **Missing timeouts.** TCP connect, sending keep-alives, dropping silent peers, peers that choke us forever.
 - [x] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
   send the `started`/`completed`/`stopped` events.
