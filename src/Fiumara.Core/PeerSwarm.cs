@@ -14,6 +14,8 @@ internal sealed class PeerState(int pieceCount)
     public bool PeerInterested { get; set; } // il peer è interessato a noi
     public bool AmInterested { get; set; } // noi siamo interessati al peer
     public bool AmChoking { get; set; } = true;
+    // When we last unchoked the peer: null if we never have
+    public long? UnchokedAt { get; set; }
     public long BytesReceived { get; set; }
     public long BytesReceivedAtRechoke { get; set; }
     public long BytesSent { get; set; }
@@ -277,7 +279,7 @@ internal partial class PeerSwarm
         var candidates = _activePeers
             .Where(peer => peer.Value.IsAdmitted)
             .Select(peer => new ChokeCandidate(peer.Key, peer.Value.PeerInterested, peer.Value.IsSnubbed,
-                peer.Value.BytesReceived - peer.Value.BytesReceivedAtRechoke))
+                peer.Value.BytesReceived - peer.Value.BytesReceivedAtRechoke, Newcomer: peer.Value.UnchokedAt is null))
             .ToList();
         var decision = Choker.Decide(candidates, _options.UnchokeSlots, _optimistic, rotate, Random.Shared);
 
@@ -306,7 +308,10 @@ internal partial class PeerSwarm
             Log.PeerChoked(_logger, peer.Endpoint);
         }
         else
+        {
+            state.UnchokedAt = _timeProvider.GetTimestamp();
             Log.PeerUnchoked(_logger, peer.Endpoint, ReferenceEquals(peer, _optimistic));
+        }
     }
 
     private static partial class Log
