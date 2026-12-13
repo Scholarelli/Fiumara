@@ -371,7 +371,7 @@ public partial class TorrentHandle : IAsyncDisposable
             _swarm.Snub(peer);
         _swarm.DisconnectExpiredSnubs();
         _swarm.DisconnectIdlePeers();
-        _swarm.RechokeIfDue();
+        _swarm.RechokeIfDue(seeding: _pieceManager.HasAllPieces);
         AssertAvailability();
         _pieceManager.AssertPieceStates();
         foreach (var (peer, state) in _swarm.ActivePeers)
@@ -450,7 +450,7 @@ public partial class TorrentHandle : IAsyncDisposable
                 await _uploader.OnBlockSentAsync(s.Peer, state, s.Length);
                 break;
             case InterestedStateChanged i:
-                state.PeerInterested = i.IsInterested;
+                _swarm.OnPeerInterest(i.Peer, i.IsInterested);
                 if (i.IsInterested)
                     Log.PeerInterested(_logger, i.Peer.Endpoint);
                 else

@@ -16,6 +16,9 @@ internal sealed class PeerState(int pieceCount)
     public bool AmChoking { get; set; } = true;
     // When we last unchoked the peer: null if we never have
     public long? UnchokedAt { get; set; }
+    // While we seed, the peers take turns in the order they started waiting: when they became interested or we choked
+    // them, whichever came last
+    public long WaitingSince { get; set; }
     public long BytesReceived { get; set; }
     public long BytesReceivedAtRechoke { get; set; }
     public long BytesSent { get; set; }
@@ -268,7 +271,18 @@ internal partial class PeerSwarm
             Unsnub(peer);
     }
 
-    public void RechokeIfDue()
+    // A peer joins the queue for the seeding turns at the back: it cannot jump it by toggling its interest
+    public void OnPeerInterest(PeerConnection peer, bool interested)
+    {
+        if (!TryGetState(peer, out var state) || state.PeerInterested == interested)
+            return;
+
+        state.PeerInterested = interested;
+        if (interested)
+            state.WaitingSince = _timeProvider.GetTimestamp();
+    }
+
+    public void RechokeIfDue(bool seeding)
     {
         var now = _timeProvider.GetTimestamp();
         if (_lastRechoke is not null && _timeProvider.GetElapsedTime(_lastRechoke.Value, now) < _options.RechokeInterval)
@@ -279,9 +293,14 @@ internal partial class PeerSwarm
         var candidates = _activePeers
             .Where(peer => peer.Value.IsAdmitted)
             .Select(peer => new ChokeCandidate(peer.Key, peer.Value.PeerInterested, peer.Value.IsSnubbed,
-                peer.Value.BytesReceived - peer.Value.BytesReceivedAtRechoke, Newcomer: peer.Value.UnchokedAt is null))
+                peer.Value.BytesReceived - peer.Value.BytesReceivedAtRechoke, Newcomer: peer.Value.UnchokedAt is null,
+                Unchoked: peer.Value is { AmChoking: false, UnchokedAt: { } since }
+                    ? _timeProvider.GetElapsedTime(since, now)
+                    : null,
+                Waiting: _timeProvider.GetElapsedTime(peer.Value.WaitingSince, now)))
             .ToList();
-        var decision = Choker.Decide(candidates, _options.UnchokeSlots, _optimistic, rotate, Random.Shared);
+        var decision = Choker.Decide(candidates, _options.UnchokeSlots, _optimistic, rotate, Random.Shared,
+            seeding ? _options.SeedingTurn : null);
 
         if (rotate || !ReferenceEquals(decision.Optimistic, _optimistic))
             _lastOptimisticRotation = now;
@@ -304,6 +323,7 @@ internal partial class PeerSwarm
         peer.SendChoke(choking);
         if (choking)
         {
+            state.WaitingSince = _timeProvider.GetTimestamp();
             state.IncomingRequests.Clear();
             Log.PeerChoked(_logger, peer.Endpoint);
         }

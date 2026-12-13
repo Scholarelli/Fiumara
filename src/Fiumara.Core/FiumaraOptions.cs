@@ -16,6 +16,7 @@ public interface ISwarmOptions
     int UnchokeSlots { get; }
     TimeSpan RechokeInterval { get; }
     TimeSpan OptimisticUnchokeInterval { get; }
+    TimeSpan SeedingTurn { get; }
 }
 
 // Behaviour the host (CLI, tests, a future web UI) can change; the defaults are what the engine always did.
@@ -57,6 +58,9 @@ public record FiumaraOptions : ISwarmOptions
     public TimeSpan RechokeInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan OptimisticUnchokeInterval { get; init; } = TimeSpan.FromSeconds(30);
 
+    // Once we have every piece, how long each interested peer keeps a regular slot before the next one in line gets it
+    public TimeSpan SeedingTurn { get; init; } = TimeSpan.FromSeconds(30);
+
     // Where we listen for peers. The port is the one announced to the tracker, and 0 lets the system choose it.
     public IPAddress ListenAddress { get; init; } = IPAddress.Any;
     public int ListenPort { get; init; } = 6881;
@@ -84,6 +88,7 @@ public record FiumaraOptions : ISwarmOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(UnchokeSlots);
         ThrowIfNotPositive(RechokeInterval);
         ThrowIfNotPositive(OptimisticUnchokeInterval);
+        ThrowIfNotPositive(SeedingTurn);
         ArgumentNullException.ThrowIfNull(ListenAddress);
         ArgumentOutOfRangeException.ThrowIfNegative(ListenPort);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ListenPort, 65535);
