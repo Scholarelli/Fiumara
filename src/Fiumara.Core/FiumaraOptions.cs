@@ -8,6 +8,7 @@ public interface ISwarmOptions
 {
     int MaxOutboundPeers { get; }
     int MaxInboundPeers { get; }
+    TimeSpan ConnectTimeout { get; }
     TimeSpan HandshakeTimeout { get; }
     TimeSpan SnubTimeout { get; }
     int UnchokeSlots { get; }
@@ -38,6 +39,8 @@ public record FiumaraOptions : ISwarmOptions
     // How often the engine checks for expired requests and restarts idle peers
     public TimeSpan TickPeriod { get; init; } = TimeSpan.FromMilliseconds(500);
 
+    // How long a peer we call has to answer the call
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan SnubTimeout { get; init; } = TimeSpan.FromMinutes(1);
 
@@ -64,6 +67,7 @@ public record FiumaraOptions : ISwarmOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPipelineSize);
         ThrowIfNotPositive(RequestTimeout);
         ThrowIfNotPositive(TickPeriod);
+        ThrowIfNotPositive(ConnectTimeout);
         ThrowIfNotPositive(HandshakeTimeout);
         ThrowIfNotPositive(SnubTimeout);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(UnchokeSlots);

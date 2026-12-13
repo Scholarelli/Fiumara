@@ -118,7 +118,7 @@ internal partial class PeerSwarm
     {
         try
         {
-            await peer.ConnectAsync(_options.HandshakeTimeout);
+            await peer.ConnectAsync(_options.ConnectTimeout, _options.HandshakeTimeout);
         }
         catch (Exception ex)
         {

@@ -32,17 +32,37 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     private readonly Channel<PeerMessage> _outbox =
         Channel.CreateUnbounded<PeerMessage>(new UnboundedChannelOptions { SingleReader = true });
 
-    public async Task ConnectAsync(TimeSpan handshakeTimeout, CancellationToken externalToken = default)
+    public async Task ConnectAsync(TimeSpan connectTimeout, TimeSpan handshakeTimeout,
+        CancellationToken externalToken = default)
     {
         _cts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
         _tcpClient = new TcpClient();
-        await _tcpClient.ConnectAsync(endpoint.Address, endpoint.Port, _cts.Token);
-        _stream = _tcpClient.GetStream();
+        _stream = await WithinAsync(connectTimeout, "answer to our call", async token =>
+        {
+            await _tcpClient.ConnectAsync(endpoint.Address, endpoint.Port, token);
+            return _tcpClient.GetStream();
+        });
 
-        var remotePeerId = await PerformHandshakeAsync(handshakeTimeout, _cts.Token);
+        var remotePeerId = await WithinAsync(handshakeTimeout, "handshake", PerformHandshakeAsync);
 
         Log.Connected(_logger, endpoint);
         Start(remotePeerId);
+    }
+
+    // Every wait of the call has a limit of its own: a peer that drops our call never refuses it either, and the system
+    // would wait over a minute before giving up
+    private async Task<T> WithinAsync<T>(TimeSpan timeout, string awaited, Func<CancellationToken, Task<T>> step)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_cts!.Token);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            return await step(deadline.Token);
+        }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            throw new TimeoutException($"No {awaited} within {timeout}.");
+        }
     }
 
     // A connection the peer opened: the listener has already exchanged the handshakes on it
@@ -65,16 +85,13 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         _ = Task.Run(() => WriteLoopAsync(token), token);
     }
 
-    private async Task<byte[]> PerformHandshakeAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<byte[]> PerformHandshakeAsync(CancellationToken cancellationToken)
     {
-        using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        handshakeCts.CancelAfter(timeout);
-
         await _stream!.WriteAsync(PeerMessageCodec.EncodeHandshake(infoHash, Encoding.ASCII.GetBytes(peerId)),
-            handshakeCts.Token);
+            cancellationToken);
 
         var responseBuffer = new byte[PeerMessageCodec.HandshakeLength];
-        await _stream.ReadExactlyAsync(responseBuffer, handshakeCts.Token);
+        await _stream.ReadExactlyAsync(responseBuffer, cancellationToken);
 
         if (!PeerMessageCodec.TryDecodeHandshake(responseBuffer, infoHash, out var remotePeerId, out var error))
             throw new InvalidDataException($"Invalid handshake from peer: {error}");
