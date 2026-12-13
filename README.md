@@ -18,6 +18,10 @@ Give it some time, let it grow.
   as soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what
   it uploaded and verified during this run, and what is left. A tracker that fails or refuses it is asked again every
   5 minutes, and does not stop the engine.
+- Remembers why each peer it called has left, and calls it again accordingly: after a minute when the connection
+  dropped, after ten when it snubbed us, after one and then two minutes when it could not be reached (giving up after
+  three failures in a row, until the tracker lists it again), and never when it misbehaved, was ourselves or had a
+  peer id we were already connected to.
 - Keeps in memory only the pieces in progress: a piece's buffer is released once it is on disk.
 - Listens for peers on `ListenPort` (0 lets the system choose) and announces the port it actually got. It answers a
   caller's handshake as soon as the info hash says which torrent it wants, and keeps separate limits for the
@@ -50,8 +54,8 @@ Give it some time, let it grow.
 - [ ] **Missing timeouts.** TCP connect, sending keep-alives, dropping silent peers, peers that choke us forever.
 - [x] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
   send the `started`/`completed`/`stopped` events.
-- [ ] **A peer list.** Remember the peers we dropped and why: every tracker answer lists them again, and today we call
-  back ourselves and the peers that misbehaved.
+- [x] **A peer list.** Remember the peers we dropped and why: every tracker answer lists them again, and we used to
+  call back ourselves and the peers that misbehaved.
 - [ ] **Options.** Reject a `TickPeriod` above what `PeriodicTimer` accepts.
 
 ### Later: a session above the torrents
