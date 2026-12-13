@@ -363,6 +363,7 @@ public partial class TorrentHandle : IAsyncDisposable
     private void HandleTick()
     {
         AnnounceIfDue();
+        _swarm.FillOutboundSlots();
         foreach (var (_, peer) in _pieceManager.RemoveExpiredRequests())
             _swarm.Snub(peer);
         _swarm.DisconnectExpiredSnubs();

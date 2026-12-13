@@ -35,7 +35,7 @@ internal partial class PeerSwarm
 {
     public static readonly string PeerId = $"-FMR0001-{Random.Shared.Next(1000000000):D11}";
     private static readonly byte[] PeerIdBytes = Encoding.ASCII.GetBytes(PeerId);
-    private readonly Queue<IPEndPoint> _waitingRoom = [];
+    private readonly PeerList _peerList;
     private readonly Dictionary<PeerConnection, PeerState> _activePeers = new(ReferenceEqualityComparer.Instance);
     private readonly ISwarmOptions _options;
     private readonly ChannelWriter<EngineEvent> _eventChannel;
@@ -59,6 +59,7 @@ internal partial class PeerSwarm
         _infoHash = infoHash;
         _pieceCount = pieceCount;
         _timeProvider = timeProvider;
+        _peerList = new PeerList(timeProvider);
     }
 
     public IReadOnlyCollection<ActivePeer> ActivePeers =>
@@ -76,38 +77,18 @@ internal partial class PeerSwarm
             Log.PeerNotFound(_logger, connection.Endpoint);
     }
 
-    public void AddEndpoint(IPEndPoint endpoint)
-    {
-        if (_activePeers.Keys.Any(peer => peer.Endpoint.Equals(endpoint)))
-        {
-            Log.AlreadyConnected(_logger, endpoint);
-            return;
-        }
-
-        if (_waitingRoom.Contains(endpoint))
-        {
-            Log.AlreadyWaiting(_logger, endpoint);
-            return;
-        }
-
-        _waitingRoom.Enqueue(endpoint);
-    }
+    public void AddEndpoint(IPEndPoint endpoint) => _peerList.Add(endpoint);
 
     private int OutboundCount => _activePeers.Values.Count(state => !state.IsInbound);
     private int InboundCount => _activePeers.Values.Count(state => state.IsInbound);
 
     // The count comes from the peers we have instead of being kept up to date at every connect and disconnect: a peer
-    // that leaves frees a slot only in its own direction, so one that had connected to us makes us call nobody
+    // that leaves frees a slot only in its own direction, so one that had connected to us makes us call nobody.
+    // The loop also fills the slots at every tick: a peer that left becomes callable again only with time.
     public void FillOutboundSlots()
     {
-        while (OutboundCount < _options.MaxOutboundPeers)
+        while (OutboundCount < _options.MaxOutboundPeers && _peerList.TakeNext() is { } endpoint)
         {
-            if (!_waitingRoom.TryDequeue(out var endpoint))
-            {
-                Log.WaitingRoomEmpty(_logger);
-                break;
-            }
-
             var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
                 _loggers.CreateLogger<PeerConnection>());
             _activePeers.Add(peer, new PeerState(_pieceCount));
@@ -211,14 +192,28 @@ internal partial class PeerSwarm
             peer.Dispose();
         Log.AllPeersClosed(_logger, _activePeers.Count);
         _activePeers.Clear();
-        _waitingRoom.Clear();
     }
 
     public void OnPeerDisconnected(PeerConnection peer)
     {
         peer.Dispose();
+        // Only the peers we called are in the list: one that called us did so from a port of its own, and the one it
+        // listens on is not known
+        if (TryGetState(peer, out var state) && !state.IsInbound)
+            RememberWhyItLeft(peer);
         RemovePeer(peer);
         FillOutboundSlots();
+    }
+
+    // The reason is read here, not carried by the PeerDisconnected event: a peer may close the connection right after
+    // sending what gets it dropped, and then our verdict comes after its event was sent
+    private void RememberWhyItLeft(PeerConnection peer)
+    {
+        var reason = peer.DisconnectReason;
+        if (_peerList.OnDisconnected(peer.Endpoint, reason) is { } pause)
+            Log.CallAgainLater(_logger, peer.Endpoint, reason, pause);
+        else
+            Log.NoMoreCalls(_logger, peer.Endpoint, reason);
     }
 
     public void BroadcastHave(int pieceIndex)
@@ -296,15 +291,6 @@ internal partial class PeerSwarm
         [LoggerMessage(2002, LogLevel.Warning, "Peer {Endpoint} was not found in active peers.")]
         public static partial void PeerNotFound(ILogger logger, IPEndPoint endpoint);
 
-        [LoggerMessage(2003, LogLevel.Debug, "Peer {Endpoint} is already connected.")]
-        public static partial void AlreadyConnected(ILogger logger, IPEndPoint endpoint);
-
-        [LoggerMessage(2004, LogLevel.Debug, "Peer {Endpoint} is already in the waiting room.")]
-        public static partial void AlreadyWaiting(ILogger logger, IPEndPoint endpoint);
-
-        [LoggerMessage(2005, LogLevel.Information, "No more peers available in the waiting room.")]
-        public static partial void WaitingRoomEmpty(ILogger logger);
-
         [LoggerMessage(2006, LogLevel.Information, "Could not connect to peer {Endpoint}: {Reason}")]
         public static partial void ConnectFailed(ILogger logger, IPEndPoint endpoint, string reason);
 
@@ -341,5 +327,11 @@ internal partial class PeerSwarm
         [LoggerMessage(2016, LogLevel.Information,
             "Peer {Endpoint} connected to us, but {Limit} peers already have. Disconnecting.")]
         public static partial void InboundLimitReached(ILogger logger, IPEndPoint endpoint, int limit);
+
+        [LoggerMessage(2017, LogLevel.Debug, "Peer {Endpoint} left ({Reason}): we will call it again in {Pause}.")]
+        public static partial void CallAgainLater(ILogger logger, IPEndPoint endpoint, DisconnectReason reason, TimeSpan pause);
+
+        [LoggerMessage(2018, LogLevel.Information, "Peer {Endpoint} left ({Reason}): we stop calling it.")]
+        public static partial void NoMoreCalls(ILogger logger, IPEndPoint endpoint, DisconnectReason reason);
     }
 }
