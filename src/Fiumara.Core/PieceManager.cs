@@ -11,6 +11,8 @@ public class Block
     public uint Offset { get; set; }
     public uint Size { get; set; }
     public State State { get; set; } = State.Missing;
+    // Who sent the data we hold: if the piece fails its hash check, one of the senders lied
+    public PeerConnection? Sender { get; set; }
 
 }
 
@@ -67,12 +69,13 @@ public class Piece
 
     public bool IsComplete() => Blocks.All(b => b.State == State.Completed);
 
-    public void SaveBlock(int offset, byte[] data)
+    public void SaveBlock(int offset, byte[] data, PeerConnection sender)
     {
         if (Buffer == null) return;
         System.Buffer.BlockCopy(data, 0, Buffer, offset, data.Length);
-        var block = Blocks.FirstOrDefault(b => b.Offset == offset);
-        block?.State = State.Completed;
+        var block = Blocks.First(b => b.Offset == offset);
+        block.State = State.Completed;
+        block.Sender = sender;
     }
 
     public bool VerifyHash()
@@ -108,6 +111,8 @@ public class PieceManager
     private readonly int[] _availability;
     private readonly PieceState[] _states;
     private int _haveCount;
+    private readonly Dictionary<Piece, SuspectPiece> _suspects = [];
+    private readonly HashSet<PeerConnection> _liars = [];
 
     public PieceManager(TorrentInfo torrent, RequestsRegister? requests = null)
     {
@@ -214,18 +219,23 @@ public class PieceManager
         }
     }
 
-    public Piece? GetNextPieceToDownload(bool[] peerHas)
+    // A suspect piece comes from one peer at a time
+    private bool CanAsk(Piece piece, PeerConnection? peer) =>
+        !_suspects.TryGetValue(piece, out var suspect) || suspect.Source is null || suspect.Source == peer;
+
+    public Piece? GetNextPieceToDownload(bool[] peerHas, PeerConnection? peer = null)
     {
 
         // Gotta finish what we started man
         var partialPieces = _pieces
-            .FirstOrDefault(p => IsPartial(p) && peerHas[p.Index]);
+            .FirstOrDefault(p => IsPartial(p) && peerHas[p.Index] && CanAsk(p, peer));
         if(partialPieces != null) return partialPieces;
 
         var candidatePieces = _pieces.Where(p =>
             !p.IsComplete() &&
             !IsFullyRequested(p) &&
-            peerHas[p.Index]);
+            peerHas[p.Index] &&
+            CanAsk(p, peer));
 
 
         var rarestPiece = candidatePieces
@@ -243,7 +253,7 @@ public class PieceManager
     // Choosing the block and registering the request is a single atomic unit
     public BlockRequest? ReserveNextBlock(PeerConnection peerConnection, bool[] peerHas)
     {
-        var piece = GetNextPieceToDownload(peerHas);
+        var piece = GetNextPieceToDownload(peerHas, peerConnection);
         if (piece == null) return null;
 
         var block = NextFreeBlock(piece);
@@ -252,6 +262,9 @@ public class PieceManager
         if (!_requests.TryAdd(block, peerConnection))
             throw new InvalidOperationException(
                 $"Block at offset {block.Offset} of piece {piece.Index} was chosen while already requested.");
+
+        if (_suspects.TryGetValue(piece, out var suspect))
+            suspect.Source = peerConnection;
 
         piece.AllocateBuffer();
         return new BlockRequest(piece.Index, (int)block.Offset, (int)block.Size);
@@ -273,18 +286,60 @@ public class PieceManager
             throw new InvalidOperationException(
                 $"Block at offset {offset} of piece {pieceIndex} was requested while completed or without a buffer.");
 
-        piece.SaveBlock(offset, data);
+        piece.SaveBlock(offset, data, sender);
         if (!piece.IsComplete()) return BlockOutcome.Stored;
-        if (piece.VerifyHash()) return BlockOutcome.PieceVerified;
+        if (piece.VerifyHash())
+        {
+            if (_suspects.Remove(piece, out var cleared))
+                _liars.UnionWith(cleared.LiarsAgainst(piece.Buffer));
+            return BlockOutcome.PieceVerified;
+        }
 
+        Suspect(piece);
         piece.Reset();
         return BlockOutcome.PieceCorrupted;
     }
 
-    public IReadOnlyList<(Block Block, PeerConnection Peer)> RemoveExpiredRequests() => _requests.ExpireOverdueRequests();
+    private void Suspect(Piece failed)
+    {
+        // Nobody else to blame
+        if (failed.Blocks.Select(b => b.Sender!).Distinct().ToList() is [var only])
+            _liars.Add(only);
 
-    public void ReleasePeerRequests(PeerConnection peerConnection) =>
+        if (!_suspects.TryGetValue(failed, out var suspect))
+            _suspects[failed] = suspect = new SuspectPiece();
+        suspect.Remember(failed);
+        suspect.Source = null;
+    }
+
+    // The peers caught sending wrong data since the last call
+    public IReadOnlyList<PeerConnection> TakeLiars()
+    {
+        PeerConnection[] liars = [.. _liars];
+        _liars.Clear();
+        return liars;
+    }
+
+    public IReadOnlyList<(Block Block, PeerConnection Peer)> RemoveExpiredRequests()
+    {
+        var expired = _requests.ExpireOverdueRequests();
+        foreach (var (_, peer) in expired)
+            ReleaseSuspects(peer);
+        return expired;
+    }
+
+    public void ReleasePeerRequests(PeerConnection peerConnection)
+    {
         _requests.RemovePeerPending(peerConnection);
+        ReleaseSuspects(peerConnection);
+    }
+
+    // The peer left, choked us or let a request expire: another peer may go on with its suspect pieces
+    private void ReleaseSuspects(PeerConnection peer)
+    {
+        foreach (var suspect in _suspects.Values.Where(s => s.Source == peer))
+            suspect.Source = null;
+    }
 
     private bool IsFullyRequested(Piece piece) =>
         piece.Blocks.All(b => b.State == State.Completed || _requests.IsPending(b));

@@ -325,6 +325,12 @@ public partial class TorrentHandle : IAsyncDisposable
                 Log.UnrequestedBlock(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset);
                 break;
         }
+
+        foreach (var liar in _pieceManager.TakeLiars())
+        {
+            Log.WrongData(_logger, liar.Endpoint, b.PieceIndex);
+            liar.Disconnect(DisconnectReason.Misbehaved);
+        }
     }
 
 
@@ -556,5 +562,8 @@ public partial class TorrentHandle : IAsyncDisposable
         [LoggerMessage(1022, LogLevel.Warning,
             "Could not tell the tracker that we have stopped ({Reason}): it may give out our address for a while.")]
         public static partial void StoppedAnnounceFailed(ILogger logger, string reason);
+
+        [LoggerMessage(1023, LogLevel.Warning, "Peer {Endpoint} sent wrong data for piece {PieceIndex}. Disconnecting.")]
+        public static partial void WrongData(ILogger logger, IPEndPoint endpoint, int pieceIndex);
     }
 }
