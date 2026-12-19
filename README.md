@@ -12,6 +12,9 @@ Give it some time, let it grow.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
 - Verifies every piece with SHA-1 and knows which pieces it has (verified and written to disk).
+- Finds the peers that send wrong data. The hash of a piece that fails does not say whose block was wrong, so the
+  piece is then asked from one peer at a time: a peer that sent all of a failed piece is a liar, and so is one whose
+  block differs from the piece once it passes. A liar is banned, even if it has left in the meantime.
 - Resumes after a restart: at startup it hash-checks the pieces an earlier run left in the file and keeps those that
   match, so a complete file makes it a seeder from the start.
 - Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed`
@@ -21,7 +24,8 @@ Give it some time, let it grow.
 - Remembers why each peer it called has left, and calls it again accordingly: after a minute when the connection
   dropped or went silent, after ten when it snubbed us or no block went either way, after one and then two minutes
   when it could not be reached (giving up after three failures in a row, until the tracker lists it again), and never
-  when it misbehaved, was ourselves or had a peer id we were already connected to.
+  when it was ourselves or had a peer id we were already connected to. A peer that misbehaved is banned: we never call
+  it again, and refuse the calls from its address, since a caller comes from a new port each time.
 - Puts a limit on every wait: 15 seconds for a peer to answer our call and 5 for its handshake, 2 minutes for a peer
   to send anything at all (we send a keep-alive after one minute without writing), and 10 minutes for a block to go
   either way. The last one ends the connections of no use to either side, such as a peer that chokes us for good.
@@ -62,6 +66,8 @@ Give it some time, let it grow.
   send the `started`/`completed`/`stopped` events.
 - [x] **A peer list.** Remember the peers we dropped and why: every tracker answer lists them again, and we used to
   call back ourselves and the peers that misbehaved.
+- [x] **Peers that send wrong data.** One of them kept a download from ending: nobody was dropped when a piece failed,
+  and the piece went back to the same peers.
 - [ ] **Options.** Reject a `TickPeriod` above what `PeriodicTimer` accepts.
 
 ### Later: a session above the torrents
