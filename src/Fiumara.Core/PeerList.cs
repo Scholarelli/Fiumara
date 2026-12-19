@@ -17,6 +17,12 @@ internal sealed class PeerList(TimeProvider timeProvider)
     public const int MaxConnectFailures = 3;
 
     private readonly OrderedDictionary<IPEndPoint, Candidate> _candidates = [];
+
+    // Peers that misbehaved. The endpoint we call is where one peer listens, so we stop calling just that one. A peer
+    // that calls us comes from a port of its own each time, so its address is all that tells it apart: we refuse every
+    // call from there, those of the peers sharing it behind a NAT included.
+    private readonly HashSet<IPEndPoint> _bannedEndpoints = [];
+    private readonly HashSet<IPAddress> _bannedAddresses = [];
     private readonly long _created = timeProvider.GetTimestamp();
 
     // The list's own clock, which only moves forward: the time each peer becomes callable is a point of it
@@ -42,7 +48,7 @@ internal sealed class PeerList(TimeProvider timeProvider)
     {
         var now = Now;
         // A stable sort: peers callable from the same moment come in the order the tracker gave them
-        var next = _candidates.Values.Where(c => !c.Taken && c.CallableFrom <= now)
+        var next = _candidates.Values.Where(c => !c.Taken && c.CallableFrom <= now && !_bannedEndpoints.Contains(c.Endpoint))
             .OrderBy(c => c.CallableFrom)
             .FirstOrDefault();
         if (next is null)
@@ -51,6 +57,15 @@ internal sealed class PeerList(TimeProvider timeProvider)
         next.Taken = true;
         return next.Endpoint;
     }
+
+    // False if the peer was banned already
+    public bool Ban(IPEndPoint endpoint)
+    {
+        _bannedAddresses.Add(endpoint.Address);
+        return _bannedEndpoints.Add(endpoint);
+    }
+
+    public bool RefusesCallsFrom(IPAddress address) => _bannedAddresses.Contains(address);
 
     // How long before the peer can be called again, or null when we stop calling it
     public TimeSpan? OnDisconnected(IPEndPoint endpoint, DisconnectReason reason)

@@ -109,6 +109,13 @@ internal partial class PeerSwarm
     // the peers we call, and like them it is admitted or refused on its peer id once its PeerConnected comes back
     public void AcceptInbound(TcpClient client, IPEndPoint endpoint, byte[] remotePeerId)
     {
+        if (_peerList.RefusesCallsFrom(endpoint.Address))
+        {
+            Log.BannedCaller(_logger, endpoint);
+            client.Dispose();
+            return;
+        }
+
         if (InboundCount >= _options.MaxInboundPeers)
         {
             Log.InboundLimitReached(_logger, endpoint, _options.MaxInboundPeers);
@@ -228,12 +235,29 @@ internal partial class PeerSwarm
     public void OnPeerDisconnected(PeerConnection peer)
     {
         peer.Dispose();
+        // Whichever way it came, a peer that misbehaved comes back neither way
+        if (peer.DisconnectReason == DisconnectReason.Misbehaved)
+            BanAddressOf(peer);
         // Only the peers we called are in the list: one that called us did so from a port of its own, and the one it
         // listens on is not known
         if (TryGetState(peer, out var state) && !state.IsInbound)
             RememberWhyItLeft(peer);
         RemovePeer(peer);
         FillOutboundSlots();
+    }
+
+    // A peer that sent wrong data. We may find out only once it has left, and then closing the connection does nothing:
+    // the ban is what keeps it away.
+    public void Ban(PeerConnection peer)
+    {
+        BanAddressOf(peer);
+        peer.Disconnect(DisconnectReason.Misbehaved);
+    }
+
+    private void BanAddressOf(PeerConnection peer)
+    {
+        if (_peerList.Ban(peer.Endpoint))
+            Log.PeerBanned(_logger, peer.Endpoint, peer.Endpoint.Address);
     }
 
     // The reason is read here, not carried by the PeerDisconnected event: a peer may close the connection right after
@@ -388,5 +412,12 @@ internal partial class PeerSwarm
         [LoggerMessage(2019, LogLevel.Information,
             "No block went either way with peer {Endpoint} for {Timeout}. Disconnecting.")]
         public static partial void IdleTimedOut(ILogger logger, IPEndPoint endpoint, TimeSpan timeout);
+
+        [LoggerMessage(2020, LogLevel.Warning,
+            "Banned peer {Endpoint}: we stop calling it, and refuse the calls from {Address}.")]
+        public static partial void PeerBanned(ILogger logger, IPEndPoint endpoint, IPAddress address);
+
+        [LoggerMessage(2021, LogLevel.Information, "Peer {Endpoint} calls from a banned address. Refusing its connection.")]
+        public static partial void BannedCaller(ILogger logger, IPEndPoint endpoint);
     }
 }
