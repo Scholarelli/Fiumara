@@ -7,6 +7,8 @@ Give it some time, let it grow.
 
 - Downloads single-file torrents from the peers an HTTP tracker returns, and from the peers that connect to it.
 - One event loop per torrent owns all the state with actors talking to it through events.
+- Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
+  the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
 - Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
@@ -30,9 +32,9 @@ Give it some time, let it grow.
   to send anything at all (we send a keep-alive after one minute without writing), and 10 minutes for a block to go
   either way. The last one ends the connections of no use to either side, such as a peer that chokes us for good.
 - Keeps in memory only the pieces in progress: a piece's buffer is released once it is on disk.
-- Listens for peers on `ListenPort` (0 lets the system choose) and announces the port it actually got. It answers a
-  caller's handshake as soon as the info hash says which torrent it wants, and keeps separate limits for the
-  connections it opens and the ones it accepts.
+- Listens for the peers of every torrent on `ListenPort` (0 lets the system choose) and announces the port it actually
+  got. It answers a caller's handshake as soon as the info hash says which torrent it wants, or hangs up when that
+  torrent is not running. Each torrent keeps separate limits for the connections it opens and the ones it accepts.
 - Uploads too: sends its bitfield, unchokes the interested peers that give it the most plus an optimistic one (never
   giving a regular slot to a peer that snubs it, and making a peer it never unchoked three times as likely to get the
   optimistic one), and serves their requests by reading the blocks back from disk. Once it has everything nobody gives
@@ -72,9 +74,14 @@ Give it some time, let it grow.
 
 ### Later: a session above the torrents
 
-- [ ] **A session** owning what is shared: the listener, the peer id (a static today), a global choker and
-  connection limits, disk I/O as an actor of its own. Shared resources get injected into `TorrentHandle`.
-- [ ] **Many torrents at once**, deciding between one loop per torrent and one per session.
+- [x] **A session** owning the listener, the peer id and the list of the torrents. Every torrent keeps a loop of its
+  own, so an error or a slow write in one does not hold up the others, and the session needs only a lock around its
+  list.
+- [ ] **Many torrents from the CLI**, which still takes one torrent file and always writes to `download.txt`.
+- [ ] **Logs that name the torrent.** With two of them running, most lines do not say which one they are about.
+- [ ] **Shared limits and bans.** Each torrent counts its own connections, and a peer that one of them banned is still
+  welcome in the others.
+- [ ] **A global choker** sharing the upload slots among the torrents, and disk I/O as an actor of its own.
 - [ ] **Progress for UIs**: an immutable snapshot with verified bytes and transfer rates.
 - [ ] **Multi-file torrents.**
 - [ ] **Disk cache** to avoid reading the same piece from disk for multiple peers.
