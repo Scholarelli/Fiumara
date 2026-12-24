@@ -35,45 +35,58 @@ public enum BlockOutcome
 
 public class Piece
 {
+    private const int BlockSize = 16 * 1024;
+
     public int Index { get; }
     public long Size { get; }
     public byte[] ExpectedHash { get; }
 
-    public Block[] Blocks { get; private set; }
-
+    // Only while the piece is in progress: from its first request until it is on disk
+    public Block[] Blocks { get; private set; } = [];
     public byte[]? Buffer {get; private set;}
+    public bool InProgress => Buffer is not null;
 
     public Piece(int index, long pieceSize, byte[] expectedHash)
     {
         Index = index;
         Size = pieceSize;
         ExpectedHash = expectedHash;
-        const int blockSize = 16 * 1024;
-        int blockCount = (int)Math.Ceiling((double) pieceSize / blockSize);
+    }
+
+    public void Start(byte[] buffer)
+    {
+        Buffer = buffer;
+        int blockCount = (int)Math.Ceiling((double) Size / BlockSize);
 
         Blocks = new Block[blockCount];
         for(int i = 0 ; i < blockCount; i++)
         {
-            uint offset = (uint)(i * blockSize);
-            uint size = (uint)Math.Min(blockSize, pieceSize - offset);
+            uint offset = (uint)(i * BlockSize);
+            uint size = (uint)Math.Min(BlockSize, Size - offset);
             Blocks[i] = new Block { Offset = offset, Size = size };
         }
     }
 
-    public void AllocateBuffer()
+    // Gives back the buffer, for another piece to use
+    public byte[] Finish()
     {
-        Buffer ??= new byte[(int)Blocks.Sum(b => b.Size)];
+        var buffer = Buffer!;
+        (Blocks, Buffer) = ([], null);
+        return buffer;
     }
 
-    public void ReleaseBuffer() => Buffer = null;
+    // Works from the size alone: there are no blocks unless the piece is in progress
+    public bool HasBlockAt(int offset, int length) =>
+        offset >= 0 && offset < Size && offset % BlockSize == 0 && length == Math.Min(BlockSize, Size - offset);
 
-    public bool IsComplete() => Blocks.All(b => b.State == State.Completed);
+    public Block BlockAt(int offset) => Blocks[offset / BlockSize];
 
-    public void SaveBlock(int offset, byte[] data, PeerConnection sender)
+    // Every block has arrived. Once the piece is on disk, ask PieceManager.Has instead.
+    public bool IsComplete() => InProgress && Blocks.All(b => b.State == State.Completed);
+
+    public void SaveBlock(Block block, byte[] data, PeerConnection sender)
     {
-        if (Buffer == null) return;
-        System.Buffer.BlockCopy(data, 0, Buffer, offset, data.Length);
-        var block = Blocks.First(b => b.Offset == offset);
+        data.CopyTo(Buffer.AsSpan((int)block.Offset));
         block.State = State.Completed;
         block.Sender = sender;
     }
@@ -95,13 +108,6 @@ public class Piece
             block.State = State.Missing;
         }
     }
-
-    // A piece found whole on disk: every block is there, and none is held in memory
-    public void MarkComplete()
-    {
-        foreach (var block in Blocks)
-            block.State = State.Completed;
-    }
 }
 
 public class PieceManager
@@ -113,6 +119,10 @@ public class PieceManager
     private int _haveCount;
     private readonly Dictionary<Piece, SuspectPiece> _suspects = [];
     private readonly HashSet<PeerConnection> _liars = [];
+
+    // A few pieces, however big the torrent is
+    private readonly List<Piece> _inProgress = [];
+    private readonly Stack<byte[]> _spareBuffers = [];
 
     // Created once: written where it is used, this lambda would be a new object on every call
     private readonly Func<Block, bool> _isFree;
@@ -190,7 +200,23 @@ public class PieceManager
 
         _states[pieceIndex] = PieceState.Have;
         _haveCount++;
-        _pieces[pieceIndex].ReleaseBuffer();
+        Finish(_pieces[pieceIndex]);
+    }
+
+    private void Start(Piece piece)
+    {
+        var fullSize = piece.Size == _pieces[0].Size;
+        piece.Start(fullSize && _spareBuffers.TryPop(out var spare) ? spare : new byte[piece.Size]);
+        _inProgress.Add(piece);
+    }
+
+    private void Finish(Piece piece)
+    {
+        _inProgress.Remove(piece);
+        var buffer = piece.Finish();
+        // The last piece may be shorter, and then its buffer fits no other
+        if (buffer.Length == _pieces[0].Size) _spareBuffers.Push(buffer);
+        if (HasAllPieces) _spareBuffers.Clear();
     }
 
     // A piece an earlier run left on disk: ours if its bytes match its hash, missing otherwise. Only at startup, before
@@ -204,7 +230,6 @@ public class PieceManager
         if (data.Length != piece.Size || !SHA1.HashData(data).AsSpan().SequenceEqual(piece.ExpectedHash))
             return false;
 
-        piece.MarkComplete();
         _states[pieceIndex] = PieceState.Have;
         _haveCount++;
         return true;
@@ -217,9 +242,10 @@ public class PieceManager
             "The count of the pieces we have does not match their states.");
         for (var i = 0; i < _pieces.Length; i++)
         {
-            Debug.Assert(Has(i) == _pieces[i].IsComplete(),
-                $"Piece {i} is complete but not written, or written but not complete.");
-            Debug.Assert(!Has(i) || _pieces[i].Buffer is null, $"Piece {i} is written but still holds its buffer.");
+            Debug.Assert(!_pieces[i].IsComplete(), $"Piece {i} is complete but not written.");
+            Debug.Assert(!Has(i) || !_pieces[i].InProgress, $"Piece {i} is written but still holds its buffer.");
+            Debug.Assert(_pieces[i].InProgress == _inProgress.Contains(_pieces[i]),
+                $"Piece {i} is in progress but not in the list, or in the list but not in progress.");
         }
     }
 
@@ -231,16 +257,11 @@ public class PieceManager
     {
 
         // Gotta finish what we started man
-        var partialPieces = _pieces
-            .FirstOrDefault(p => !Has(p.Index) && peerHas[p.Index] && IsPartial(p) && CanAsk(p, peer));
-        if(partialPieces != null) return partialPieces;
+        foreach (var piece in _inProgress)
+            if (peerHas[piece.Index] && CanAsk(piece, peer) && NextFreeBlock(piece) is not null)
+                return piece;
 
-        var candidatePieces = _pieces.Where(p =>
-            !Has(p.Index) &&
-            peerHas[p.Index] &&
-            !IsFullyRequested(p) &&
-            CanAsk(p, peer));
-
+        var candidatePieces = _pieces.Where(p => !Has(p.Index) && !p.InProgress && peerHas[p.Index]);
 
         var rarestPiece = candidatePieces
             .OrderBy(p => _availability[p.Index])
@@ -259,6 +280,7 @@ public class PieceManager
     {
         var piece = GetNextPieceToDownload(peerHas, peerConnection);
         if (piece == null) return null;
+        if (!piece.InProgress) Start(piece);
 
         var block = NextFreeBlock(piece);
         if (block == null) return null;
@@ -270,7 +292,6 @@ public class PieceManager
         if (_suspects.TryGetValue(piece, out var suspect))
             suspect.Source = peerConnection;
 
-        piece.AllocateBuffer();
         return new BlockRequest(piece.Index, (int)block.Offset, (int)block.Size);
     }
 
@@ -279,23 +300,24 @@ public class PieceManager
         if (pieceIndex < 0 || pieceIndex >= _pieces.Length) return BlockOutcome.Rejected;
 
         var piece = _pieces[pieceIndex];
-        var block = piece.Blocks.FirstOrDefault(b => b.Offset == offset);
-        if (block == null || data.Length != block.Size) return BlockOutcome.Rejected;
+        if (!piece.HasBlockAt(offset, data.Length)) return BlockOutcome.Rejected;
+        if (!piece.InProgress) return BlockOutcome.Unrequested;
 
         // Only a peer we asked closes the block's requests, even with a late answer: nothing else touches the piece
+        var block = piece.BlockAt(offset);
         if (!_requests.TryRemove(block, sender)) return BlockOutcome.Unrequested;
 
-        // Requests exist only for missing blocks, and reserving one allocated its piece's buffer
-        if (block.State == State.Completed || piece.Buffer is null)
+        // Requests exist only for missing blocks
+        if (block.State == State.Completed)
             throw new InvalidOperationException(
-                $"Block at offset {offset} of piece {pieceIndex} was requested while completed or without a buffer.");
+                $"Block at offset {offset} of piece {pieceIndex} was requested while completed.");
 
-        piece.SaveBlock(offset, data, sender);
+        piece.SaveBlock(block, data, sender);
         if (!piece.IsComplete()) return BlockOutcome.Stored;
         if (piece.VerifyHash())
         {
             if (_suspects.Remove(piece, out var cleared))
-                _liars.UnionWith(cleared.LiarsAgainst(piece.Buffer));
+                _liars.UnionWith(cleared.LiarsAgainst(piece.Buffer!));
             return BlockOutcome.PieceVerified;
         }
 
@@ -344,10 +366,6 @@ public class PieceManager
         foreach (var suspect in _suspects.Values.Where(s => s.Source == peer))
             suspect.Source = null;
     }
-
-    private bool IsFullyRequested(Piece piece) => !piece.Blocks.Any(_isFree);
-
-    private bool IsPartial(Piece piece) => piece.Blocks.Any(_isFree) && !piece.Blocks.All(_isFree);
 
     private Block? NextFreeBlock(Piece piece) => piece.Blocks.FirstOrDefault(_isFree);
 }
