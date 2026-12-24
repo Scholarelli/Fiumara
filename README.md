@@ -5,7 +5,8 @@ Give it some time, let it grow.
 
 ## Where it stands
 
-- Downloads single-file torrents from the peers an HTTP tracker returns, and from the peers that connect to it.
+- Downloads single-file torrents from the peers an HTTP tracker returns, and from the peers that connect to it. It
+  refuses the torrents with more than one file.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
@@ -19,10 +20,11 @@ Give it some time, let it grow.
   block differs from the piece once it passes. A liar is banned, even if it has left in the meantime.
 - Resumes after a restart: at startup it hash-checks the pieces an earlier run left in the file and keeps those that
   match, so a complete file makes it a seeder from the start.
-- Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed`
-  as soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what
-  it uploaded and verified during this run, and what is left. A tracker that fails or refuses it is asked again every
-  5 minutes, and does not stop the engine.
+- Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed` as
+  soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what it
+  uploaded and verified during this run, and what is left. When a tracker fails or refuses it, the next one in the
+  torrent's list is asked, and once all of them have failed they are asked again after 5 minutes. Every announce starts
+  from the first tracker, and `stopped` goes to all those that know us.
 - Remembers why each peer it called has left, and calls it again accordingly: after a minute when the connection
   dropped or went silent, after ten when it snubbed us or no block went either way, after one and then two minutes
   when it could not be reached (giving up after three failures in a row, until the tracker lists it again), and never
@@ -67,6 +69,10 @@ Give it some time, let it grow.
 - [x] **Missing timeouts.** TCP connect, sending keep-alives, dropping silent peers, peers that choke us forever.
 - [x] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
   send the `started`/`completed`/`stopped` events.
+- [x] **Several trackers.** Ask the next one in the list when one fails (BEP 12). We used to ask only the first, so a
+  torrent with a UDP tracker in front found no peers.
+- [ ] **Tracker tiers.** BEP 12 puts the trackers in groups, shuffles each one and keeps in front the tracker that
+  answered. We read them as one list.
 - [x] **A peer list.** Remember the peers we dropped and why: every tracker answer lists them again, and we used to
   call back ourselves and the peers that misbehaved.
 - [x] **Peers that send wrong data.** One of them kept a download from ending: nobody was dropped when a piece failed,
@@ -84,7 +90,7 @@ Give it some time, let it grow.
   welcome in the others.
 - [ ] **A global choker** sharing the upload slots among the torrents, and disk I/O as an actor of its own.
 - [ ] **Progress for UIs**: an immutable snapshot with verified bytes and transfer rates.
-- [ ] **Multi-file torrents.**
+- [ ] **Multi-file torrents**, which are refused until then.
 - [ ] **Disk cache** to avoid reading the same piece from disk for multiple peers.
 - [x] **Optimization** to reduce allocations: a download now allocates about a hundredth of what it used to.
 - [ ] **Web UI.**
