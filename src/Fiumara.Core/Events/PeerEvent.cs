@@ -15,8 +15,8 @@ internal sealed record TickerFailed(Exception Error) : EngineEvent;
 internal sealed record PeerArrived(TcpClient Client, IPEndPoint Endpoint, byte[] RemotePeerId) : EngineEvent;
 
 // The tracker's answer to an announce, or why there is none
-internal sealed record TrackerAnswered(AnnounceEvent Event, AnnounceResponse Response) : EngineEvent;
-internal sealed record AnnounceFailed(AnnounceEvent Event, string Reason) : EngineEvent;
+internal sealed record TrackerAnswered(AnnounceRequest Request, AnnounceResponse Response) : EngineEvent;
+internal sealed record AnnounceFailed(AnnounceRequest Request, string Reason) : EngineEvent;
 
 public abstract record PeerEvent(PeerConnection Peer) : EngineEvent;
 

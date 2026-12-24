@@ -63,7 +63,7 @@ public record FiumaraOptions : ISwarmOptions
     public IPAddress ListenAddress { get; init; } = IPAddress.Any;
     public int ListenPort { get; init; } = 6881;
 
-    // How long to wait before announcing again to a tracker that did not answer, or refused the announce
+    // How long to wait before asking the trackers again, once all of them have failed
     public TimeSpan TrackerRetryInterval { get; init; } = TimeSpan.FromMinutes(5);
 
     // How long stopping waits for the tracker to hear that we are leaving: a tracker that does not answer must not

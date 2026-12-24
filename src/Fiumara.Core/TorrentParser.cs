@@ -13,7 +13,6 @@ public readonly record struct TorrentInfo(
     long PieceLength,
     IReadOnlyList<byte> Pieces)
 {
-    public Uri Announce => AnnounceList[0];
     public int PieceCount => (int)((TotalSize + PieceLength - 1) / PieceLength);
 }
 
@@ -30,7 +29,7 @@ public class TorrentParser
         if (result == null) return null;
 
         // For now we flatten the list for simplicity
-        var rawTrackers = result.Trackers?.SelectMany(t => t).ToList() ?? [];
+        var rawTrackers = result.Trackers?.SelectMany(t => t).Distinct().ToList() ?? [];
 
         if(rawTrackers.Count == 0) return null;
 

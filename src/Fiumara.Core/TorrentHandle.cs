@@ -64,7 +64,7 @@ public partial class TorrentHandle
             _timeProvider);
 
         _trackerClient = new TrackerClient(peerId);
-        _announcer = new Announcer(_options.TrackerRetryInterval, _timeProvider);
+        _announcer = new Announcer(_torrent.AnnounceList, _options.TrackerRetryInterval, _timeProvider);
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
         _storage = new PieceStorage(DownloadPath, _torrent.PieceLength);
@@ -174,28 +174,27 @@ public partial class TorrentHandle
         _swarm.DisconnectAll();
         // The numbers are final as soon as the loop stops, but the peers go first: nothing serves them any more, and they
         // should not wait on the tracker
-        if (_announcer.TrackerKnowsUs)
-            await AnnounceStoppedAsync();
+        await Task.WhenAll(_announcer.TrackersThatKnowUs.Select(AnnounceStoppedAsync));
         _storage.Dispose();
     }
 
     // So that the tracker stops handing out our address. One attempt only, and a short one: when it fails, the tracker
     // forgets us anyway after a while.
-    private async Task AnnounceStoppedAsync()
+    private async Task AnnounceStoppedAsync(Uri tracker)
     {
         using var timeout = new CancellationTokenSource(_options.TrackerStoppedTimeout);
         try
         {
-            await _trackerClient.AnnounceAsync(_torrent, CreateAnnounce(AnnounceEvent.Stopped), timeout.Token);
-            Log.StoppedAnnounced(_logger);
+            await _trackerClient.AnnounceAsync(_torrent, CreateAnnounce(tracker, AnnounceEvent.Stopped), timeout.Token);
+            Log.StoppedAnnounced(_logger, Describe(tracker));
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            Log.StoppedAnnounceFailed(_logger, $"no answer within {_options.TrackerStoppedTimeout}");
+            Log.StoppedAnnounceFailed(_logger, Describe(tracker), $"no answer within {_options.TrackerStoppedTimeout}");
         }
         catch (Exception e)
         {
-            Log.StoppedAnnounceFailed(_logger, e.Message);
+            Log.StoppedAnnounceFailed(_logger, Describe(tracker), e.Message);
         }
     }
 
@@ -209,12 +208,12 @@ public partial class TorrentHandle
 
     private void AnnounceIfDue()
     {
-        if (_announcer.TryBegin() is { } announceEvent)
-            _ = AnnounceAsync(CreateAnnounce(announceEvent));
+        if (_announcer.TryBegin() is { } due)
+            _ = AnnounceAsync(CreateAnnounce(due.Tracker, due.Event));
     }
 
-    private AnnounceRequest CreateAnnounce(AnnounceEvent announceEvent) =>
-        new(announceEvent, _listenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
+    private AnnounceRequest CreateAnnounce(Uri tracker, AnnounceEvent announceEvent) =>
+        new(tracker, announceEvent, _listenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
 
     // Outside the loop, like every wait on the network: the answer comes back as an event
     private async Task AnnounceAsync(AnnounceRequest request)
@@ -222,27 +221,40 @@ public partial class TorrentHandle
         try
         {
             var response = await _trackerClient.AnnounceAsync(_torrent, request, _stopping.Token);
-            _eventChannel.Writer.TryWrite(new TrackerAnswered(request.Event, response));
+            _eventChannel.Writer.TryWrite(new TrackerAnswered(request, response));
         }
         catch (Exception) when (_stopping.IsCancellationRequested)
         {
         }
         catch (Exception e)
         {
-            _eventChannel.Writer.TryWrite(new AnnounceFailed(request.Event, e.Message));
+            _eventChannel.Writer.TryWrite(new AnnounceFailed(request, e.Message));
         }
     }
 
     private void OnTrackerAnswered(TrackerAnswered answered)
     {
         _announcer.OnAnswered(answered.Response.Interval);
-        Log.Announced(_logger, Describe(answered.Event), answered.Response.Peers.Count, answered.Response.Interval);
+        Log.Announced(_logger, Describe(answered.Request.Tracker), Describe(answered.Request.Event),
+            answered.Response.Peers.Count, answered.Response.Interval);
         foreach (var endpoint in answered.Response.Peers)
             _swarm.AddEndpoint(endpoint);
         _swarm.FillOutboundSlots();
         // Completed may be waiting for this answer
         AnnounceIfDue();
     }
+
+    private void OnAnnounceFailed(AnnounceFailed failed)
+    {
+        _announcer.OnFailed();
+        Log.AnnounceFailed(_logger, Describe(failed.Request.Event), Describe(failed.Request.Tracker), failed.Reason);
+        if (_announcer.AllFailed)
+            Log.NoTrackerAnswered(_logger, _options.TrackerRetryInterval);
+        AnnounceIfDue();
+    }
+
+    // Without the path: a private tracker puts the user's secret key there
+    private static string Describe(Uri tracker) => $"{tracker.Scheme}://{tracker.Authority}";
 
     private static string Describe(AnnounceEvent announceEvent) =>
         announceEvent is AnnounceEvent.None ? "regular" : announceEvent.ToString().ToLowerInvariant();
@@ -327,8 +339,7 @@ public partial class TorrentHandle
                     OnTrackerAnswered(answered);
                     break;
                 case AnnounceFailed failed:
-                    _announcer.OnFailed();
-                    Log.AnnounceFailed(_logger, Describe(failed.Event), failed.Reason, _options.TrackerRetryInterval);
+                    OnAnnounceFailed(failed);
                     break;
                 case PeerEvent peerEvent when _swarm.TryGetState(peerEvent.Peer, out var state):
                     await HandlePeerEventAsync(peerEvent, state);
@@ -520,20 +531,24 @@ public partial class TorrentHandle
         public static partial void PiecesRestored(ILogger logger, int count, int pieceCount, string path);
 
         [LoggerMessage(1019, LogLevel.Information,
-            "The tracker answered our {Announce} announce with {PeerCount} peers and an interval of {Interval}.")]
-        public static partial void Announced(ILogger logger, string announce, int peerCount, TimeSpan interval);
+            "{Tracker} answered our {Announce} announce with {PeerCount} peers and an interval of {Interval}.")]
+        public static partial void Announced(ILogger logger, string tracker, string announce, int peerCount,
+            TimeSpan interval);
 
-        [LoggerMessage(1020, LogLevel.Warning, "Our {Announce} announce failed ({Reason}): retrying in {RetryInterval}.")]
-        public static partial void AnnounceFailed(ILogger logger, string announce, string reason, TimeSpan retryInterval);
+        [LoggerMessage(1020, LogLevel.Warning, "Our {Announce} announce to {Tracker} failed: {Reason}")]
+        public static partial void AnnounceFailed(ILogger logger, string announce, string tracker, string reason);
 
-        [LoggerMessage(1021, LogLevel.Information, "The tracker knows we have stopped.")]
-        public static partial void StoppedAnnounced(ILogger logger);
+        [LoggerMessage(1021, LogLevel.Information, "{Tracker} knows we have stopped.")]
+        public static partial void StoppedAnnounced(ILogger logger, string tracker);
 
         [LoggerMessage(1022, LogLevel.Warning,
-            "Could not tell the tracker that we have stopped ({Reason}): it may give out our address for a while.")]
-        public static partial void StoppedAnnounceFailed(ILogger logger, string reason);
+            "Could not tell {Tracker} that we have stopped ({Reason}): it may give out our address for a while.")]
+        public static partial void StoppedAnnounceFailed(ILogger logger, string tracker, string reason);
 
         [LoggerMessage(1023, LogLevel.Warning, "Peer {Endpoint} sent wrong data for piece {PieceIndex}.")]
         public static partial void WrongData(ILogger logger, IPEndPoint endpoint, int pieceIndex);
+
+        [LoggerMessage(1024, LogLevel.Warning, "No tracker answered: asking them again in {RetryInterval}.")]
+        public static partial void NoTrackerAnswered(ILogger logger, TimeSpan retryInterval);
     }
 }

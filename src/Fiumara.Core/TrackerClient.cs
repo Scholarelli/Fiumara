@@ -15,7 +15,8 @@ public enum AnnounceEvent
 }
 
 // Where peers can reach us, and our transfer since the started event: Left is what we still lack, whatever its origin
-public readonly record struct AnnounceRequest(AnnounceEvent Event, int Port, long Uploaded, long Downloaded, long Left);
+public readonly record struct AnnounceRequest(Uri Tracker, AnnounceEvent Event, int Port, long Uploaded,
+    long Downloaded, long Left);
 
 // The peers the tracker gives us, and how long it wants us to wait before the next regular announce
 public readonly record struct AnnounceResponse(IReadOnlyList<IPEndPoint> Peers, TimeSpan Interval);
@@ -51,7 +52,7 @@ public class TrackerClient(string PeerId)
         if (request.Event is not AnnounceEvent.None)
             queryParams["event"] = request.Event.ToString().ToLowerInvariant();
 
-        var uri = new UriBuilder(parsed.Announce);
+        var uri = new UriBuilder(request.Tracker);
         uri.Query = string.Join("&", queryParams.Select(kvp => $"{kvp.Key}={kvp.Value}"));
         var response = await _httpClient.GetAsync(uri.Uri, cancellationToken);
 
