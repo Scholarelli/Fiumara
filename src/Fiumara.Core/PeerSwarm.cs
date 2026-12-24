@@ -41,8 +41,8 @@ internal sealed record ActivePeer(PeerConnection Connection, PeerState State);
 
 internal partial class PeerSwarm
 {
-    public static readonly string PeerId = $"-FMR0001-{Random.Shared.Next(1000000000):D11}";
-    private static readonly byte[] PeerIdBytes = Encoding.ASCII.GetBytes(PeerId);
+    private readonly string _peerId;
+    private readonly byte[] _peerIdBytes;
     private readonly PeerList _peerList;
     private readonly Dictionary<PeerConnection, PeerState> _activePeers = new(ReferenceEqualityComparer.Instance);
     private readonly ISwarmOptions _options;
@@ -57,9 +57,11 @@ internal partial class PeerSwarm
     private PeerConnection? _optimistic;
 
 
-    internal PeerSwarm(IReadOnlyList<byte> infoHash, int pieceCount, ChannelWriter<EngineEvent> events,
+    internal PeerSwarm(IReadOnlyList<byte> infoHash, string peerId, int pieceCount, ChannelWriter<EngineEvent> events,
         ISwarmOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
     {
+        _peerId = peerId;
+        _peerIdBytes = Encoding.ASCII.GetBytes(peerId);
         _options = options;
         _loggers = loggers;
         _logger = loggers.CreateLogger<PeerSwarm>();
@@ -97,7 +99,7 @@ internal partial class PeerSwarm
     {
         while (OutboundCount < _options.MaxOutboundPeers && _peerList.TakeNext() is { } endpoint)
         {
-            var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
+            var peer = new PeerConnection(endpoint, [.. _infoHash], _peerId, _eventChannel, _pieceCount,
                 _options.PeerTimeout, _loggers.CreateLogger<PeerConnection>());
             _activePeers.Add(peer, new PeerState(_pieceCount));
 
@@ -123,7 +125,7 @@ internal partial class PeerSwarm
             return;
         }
 
-        var peer = new PeerConnection(endpoint, [.. _infoHash], PeerId, _eventChannel, _pieceCount,
+        var peer = new PeerConnection(endpoint, [.. _infoHash], _peerId, _eventChannel, _pieceCount,
             _options.PeerTimeout, _loggers.CreateLogger<PeerConnection>());
         _activePeers.Add(peer, new PeerState(_pieceCount) { IsInbound = true });
         peer.StartInbound(client, remotePeerId);
@@ -205,7 +207,7 @@ internal partial class PeerSwarm
         if (!TryGetState(peer, out var state))
             return false;
 
-        if (remotePeerId.AsSpan().SequenceEqual(PeerIdBytes))
+        if (remotePeerId.AsSpan().SequenceEqual(_peerIdBytes))
         {
             Log.SelfConnection(_logger, peer.Endpoint);
             peer.Disconnect(DisconnectReason.Self);

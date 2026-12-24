@@ -1,0 +1,130 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading.Channels;
+using Fiumara.Core.Events;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Fiumara.Core;
+
+public sealed partial class Session : IAsyncDisposable
+{
+    private readonly FiumaraOptions _options;
+    private readonly ILoggerFactory _loggers;
+    private readonly ILogger<Session> _logger;
+    private readonly TimeProvider _timeProvider;
+    private PeerListener? _listener;
+
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, TorrentHandle> _torrents = [];
+    private bool _stopped;
+
+    private Session(FiumaraOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
+    {
+        _options = options;
+        _loggers = loggers;
+        _logger = loggers.CreateLogger<Session>();
+        _timeProvider = timeProvider;
+    }
+
+    internal string PeerId { get; } = $"-FMR0001-{Random.Shared.Next(1000000000):D11}";
+
+    // Null if it cant be bound
+    public int? ListenPort => _listener?.Port;
+
+    // The only way to get a session is to start one, so a torrent never announces a port that is not open yet
+    public static Session Start(FiumaraOptions? options = null, ILoggerFactory? loggers = null,
+        TimeProvider? timeProvider = null)
+    {
+        options ??= FiumaraOptions.Default;
+        options.Validate();
+
+        var session = new Session(options, loggers ?? NullLoggerFactory.Instance, timeProvider ?? TimeProvider.System);
+        session.StartListening();
+        return session;
+    }
+
+    private void StartListening()
+    {
+        var listener = new PeerListener(new IPEndPoint(_options.ListenAddress, _options.ListenPort),
+            Encoding.ASCII.GetBytes(PeerId), Route, _options.HandshakeTimeout, _loggers.CreateLogger<PeerListener>());
+        try
+        {
+            listener.Start();
+            _listener = listener;
+        }
+        catch (SocketException e)
+        {
+            // Not a reason to stop: we can still download from, and upload to, the peers we call
+            Log.ListenFailed(_logger, _options.ListenPort, e.Message);
+            listener.Dispose();
+        }
+    }
+
+    // Returns at once, with the torrent at work: its State and its Completion tell how it goes
+    public TorrentHandle Add(TorrentInfo torrent, string downloadPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(downloadPath);
+        var added = new TorrentHandle(torrent, Path.GetFullPath(downloadPath), PeerId,
+            ListenPort ?? _options.ListenPort, _options, _loggers, _timeProvider);
+
+        // Started inside the lock: a session that is stopping either refuses the torrent or finds it here, running
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_stopped, this);
+            if (_torrents.ContainsKey(added.InfoHash))
+                throw new InvalidOperationException($"Torrent {added.InfoHash} is already in the session.");
+            // Whatever the case: on Windows and on most Macs it makes no difference to the file
+            if (_torrents.Values.Any(t =>
+                    t.DownloadPath.Equals(added.DownloadPath, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException($"Another torrent already writes to {added.DownloadPath}.");
+
+            _torrents.Add(added.InfoHash, added);
+            added.Start();
+        }
+
+        return added;
+    }
+
+    public async Task RemoveAsync(TorrentHandle torrent)
+    {
+        await torrent.StopAsync();
+
+        lock (_gate)
+            // Not the one that may have taken its place, if this one was removed before
+            if (_torrents.GetValueOrDefault(torrent.InfoHash) == torrent)
+                _torrents.Remove(torrent.InfoHash);
+    }
+
+    // The torrent a caller asks for, or null when it is not running here
+    private ChannelWriter<EngineEvent>? Route(byte[] infoHash)
+    {
+        lock (_gate)
+            return _torrents.GetValueOrDefault(Convert.ToHexString(infoHash))?.Arrivals;
+    }
+
+    public async Task StopAsync()
+    {
+        TorrentHandle[] torrents;
+        lock (_gate)
+        {
+            _stopped = true;
+            torrents = [.. _torrents.Values];
+        }
+
+        // First thing first so that no new peer connections are accepted while torrent is stopping
+        _listener?.Dispose();
+        // All at once
+        await Task.WhenAll(torrents.Select(torrent => torrent.StopAsync()));
+    }
+
+    public async ValueTask DisposeAsync() => await StopAsync();
+
+    private static partial class Log
+    {
+        [LoggerMessage(6001, LogLevel.Warning,
+            "Could not listen for peers on port {Port} ({Reason}): peers will not be able to connect to us.")]
+        public static partial void ListenFailed(ILogger logger, int port, string reason);
+    }
+}

@@ -25,8 +25,6 @@ public record FiumaraOptions : ISwarmOptions
 {
     public static FiumaraOptions Default { get; } = new();
 
-    public string DownloadPath { get; init; } = "download.txt";
-
     // Connections we open to the peers the tracker gives, kept at the same time
     public int MaxOutboundPeers { get; init; } = 15;
 
@@ -61,7 +59,7 @@ public record FiumaraOptions : ISwarmOptions
     // Once we have every piece, how long each interested peer keeps a regular slot before the next one in line gets it
     public TimeSpan SeedingTurn { get; init; } = TimeSpan.FromSeconds(30);
 
-    // Where we listen for peers. The port is the one announced to the tracker, and 0 lets the system choose it.
+    // Where we listen for peers. The port is the one announce    d to the tracker, and 0 lets the system choose it.
     public IPAddress ListenAddress { get; init; } = IPAddress.Any;
     public int ListenPort { get; init; } = 6881;
 
@@ -74,7 +72,6 @@ public record FiumaraOptions : ISwarmOptions
 
     public void Validate()
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(DownloadPath);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxOutboundPeers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxInboundPeers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPipelineSize);

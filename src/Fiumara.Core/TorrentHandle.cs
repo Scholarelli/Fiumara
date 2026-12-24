@@ -1,18 +1,17 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
-using System.Text;
 using System.Threading.Channels;
 using Fiumara.Core.Events;
 using Fiumara.Core.Protocol;
 using Fiumara.Core.Storage;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Fiumara.Core;
 
-public partial class TorrentHandle : IAsyncDisposable
+// One torrent of a session, which starts it and stops it: the host only watches how it goes. All its state belongs to
+// its event loop, and everyone else, the session's listener included, only posts events to it.
+public partial class TorrentHandle
 {
     private readonly Channel<EngineEvent> _eventChannel = Channel.CreateUnbounded<EngineEvent>();
     private readonly PieceManager _pieceManager;
@@ -25,14 +24,12 @@ public partial class TorrentHandle : IAsyncDisposable
     private long _bytesUploaded;
 
     private readonly TorrentInfo _torrent;
-    private readonly byte[] _infoHash;
     private readonly PieceStorage _storage;
     private readonly Uploader _uploader;
-    private PeerListener? _listener;
     private Task? _ticker;
 
     private readonly PeerSwarm _swarm;
-    private readonly ILoggerFactory _loggers;
+    private readonly int _listenPort;
     private readonly ILogger<TorrentHandle> _logger;
     private readonly FiumaraOptions _options;
     private readonly TimeProvider _timeProvider;
@@ -42,39 +39,42 @@ public partial class TorrentHandle : IAsyncDisposable
 
     public TorrentState State => _state;
 
-    // The port peers can connect to, and the one announced to the tracker. Null until the torrent is running, and when
-    // the port could not be bound: the engine then works only on the connections it opens.
-    public int? ListenPort => _listener?.Port;
+    internal string InfoHash { get; }
+    internal string DownloadPath { get; }
+
+    // Where the listener hands over the peers that call for this torrent. Null when it is not running: nobody would
+    // take them during the check, nor after an error.
+    internal ChannelWriter<EngineEvent>? Arrivals => _state == TorrentState.Running ? _eventChannel.Writer : null;
 
     public Task Completion => _eventLoop
                               ?? throw new InvalidOperationException("TorrentHandle has not been started.");
 
-    public TorrentHandle(TorrentInfo torrent, ILoggerFactory? loggerFactory = null, FiumaraOptions? options = null,
-        TimeProvider? timeProvider = null)
+    internal TorrentHandle(TorrentInfo torrent, string downloadPath, string peerId, int listenPort,
+        FiumaraOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
     {
         _torrent = torrent;
-        _infoHash = [.. torrent.InfoHash];
-        _options = options ?? FiumaraOptions.Default;
-        _options.Validate();
-
-        var loggers = _loggers = loggerFactory ?? NullLoggerFactory.Instance;
+        InfoHash = Convert.ToHexString([.. torrent.InfoHash]);
+        DownloadPath = downloadPath;
+        _listenPort = listenPort;
+        _options = options;
         _logger = loggers.CreateLogger<TorrentHandle>();
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        _timeProvider = timeProvider;
 
-        _swarm = new PeerSwarm(_torrent.InfoHash, _torrent.PieceCount, _eventChannel.Writer, _options, loggers, _timeProvider);
+        _swarm = new PeerSwarm(_torrent.InfoHash, peerId, _torrent.PieceCount, _eventChannel.Writer, _options, loggers,
+            _timeProvider);
 
-        _trackerClient = new TrackerClient(PeerSwarm.PeerId);
+        _trackerClient = new TrackerClient(peerId);
         _announcer = new Announcer(_options.TrackerRetryInterval, _timeProvider);
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
-        _storage = new PieceStorage(_options.DownloadPath, _torrent.PieceLength);
+        _storage = new PieceStorage(DownloadPath, _torrent.PieceLength);
         _uploader = new Uploader(_pieceManager, _storage, loggers.CreateLogger<Uploader>());
     }
 
 
     // Returns at once: checking the file on disk can take minutes, and it is the first thing the loop does. So the
     // torrent can be stopped during the check too, and an error there ends it like any other, through Completion.
-    public void Start()
+    internal void Start()
     {
         if (_state != TorrentState.NotStarted)
             throw new InvalidOperationException("TorrentHandle can be started only once.");
@@ -99,32 +99,10 @@ public partial class TorrentHandle : IAsyncDisposable
         }
 
         if (fileLength > 0)
-            Log.PiecesRestored(_logger, restored, _torrent.PieceCount, _options.DownloadPath);
+            Log.PiecesRestored(_logger, restored, _torrent.PieceCount, DownloadPath);
     }
 
-    private void StartListening()
-    {
-        var listener = new PeerListener(new IPEndPoint(_options.ListenAddress, _options.ListenPort),
-            Encoding.ASCII.GetBytes(PeerSwarm.PeerId), Route, _options.HandshakeTimeout,
-            _loggers.CreateLogger<PeerListener>());
-        try
-        {
-            listener.Start();
-            _listener = listener;
-        }
-        catch (SocketException e)
-        {
-            // Not a reason to stop: we can still download from, and upload to, the peers we call
-            Log.ListenFailed(_logger, _options.ListenPort, e.Message);
-            listener.Dispose();
-        }
-    }
-
-    // Peers connect for a torrent: today the only one is ours
-    private ChannelWriter<EngineEvent>? Route(byte[] infoHash) =>
-        infoHash.AsSpan().SequenceEqual(_infoHash) ? _eventChannel.Writer : null;
-
-    public async Task StopAsync()
+    internal async Task StopAsync()
     {
         if (_eventLoop is null)
             return;
@@ -133,12 +111,6 @@ public partial class TorrentHandle : IAsyncDisposable
         await _stopping.CancelAsync();
         _eventChannel.Writer.TryWrite(new StopRequested());
         await _eventLoop.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await StopAsync();
-        GC.SuppressFinalize(this);
     }
 
     private async Task RunTickerAsync(CancellationToken stopping)
@@ -165,8 +137,7 @@ public partial class TorrentHandle : IAsyncDisposable
         {
             await RestorePiecesAsync(_stopping.Token);
 
-            // Before the first announce: a peer that finds us through the tracker must find the port open
-            StartListening();
+            // Before the first announce: a peer that finds us through the tracker must find us ready to take its call
             _state = TorrentState.Running;
             _ticker = RunTickerAsync(_stopping.Token);
             await ProcessEventsAsync();
@@ -191,8 +162,8 @@ public partial class TorrentHandle : IAsyncDisposable
 
     private async Task ShutDownAsync()
     {
-        // First, so that no peer arrives while the rest closes
-        _listener?.Dispose();
+        // First, so that no peer arrives while the rest closes: from here on the listener cannot hand one over, and
+        // closes it itself
         _eventChannel.Writer.TryComplete();
         CloseArrivals();
         await _stopping.CancelAsync();
@@ -241,7 +212,7 @@ public partial class TorrentHandle : IAsyncDisposable
     }
 
     private AnnounceRequest CreateAnnounce(AnnounceEvent announceEvent) =>
-        new(announceEvent, ListenPort ?? _options.ListenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
+        new(announceEvent, _listenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
 
     // Outside the loop, like every wait on the network: the answer comes back as an event
     private async Task AnnounceAsync(AnnounceRequest request)
@@ -305,7 +276,7 @@ public partial class TorrentHandle : IAsyncDisposable
                 _swarm.BroadcastHave(piece.Index);
                 if (_pieceManager.HasAllPieces)
                 {
-                    Log.DownloadComplete(_logger, _torrent.PieceCount, _options.DownloadPath);
+                    Log.DownloadComplete(_logger, _torrent.PieceCount, DownloadPath);
                     _announcer.OnDownloadCompleted();
                     AnnounceIfDue();
                 }
@@ -539,10 +510,6 @@ public partial class TorrentHandle : IAsyncDisposable
         [LoggerMessage(1016, LogLevel.Debug,
             "Discarding the block at offset {Offset} of piece {PieceIndex} from peer {Endpoint}: we are not waiting for it.")]
         public static partial void UnrequestedBlock(ILogger logger, IPEndPoint endpoint, int pieceIndex, int offset);
-
-        [LoggerMessage(1017, LogLevel.Warning,
-            "Could not listen for peers on port {Port} ({Reason}): peers will not be able to connect to us.")]
-        public static partial void ListenFailed(ILogger logger, int port, string reason);
 
         [LoggerMessage(1018, LogLevel.Information, "Found {Count} of {PieceCount} pieces already in {Path}.")]
         public static partial void PiecesRestored(ILogger logger, int count, int pieceCount, string path);

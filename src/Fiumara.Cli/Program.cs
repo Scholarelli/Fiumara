@@ -29,16 +29,15 @@ class Program
             builder.SetMinimumLevel(LogLevel.Information);
         });
 
-        await using var engine = new TorrentHandle(parsed, loggerFactory);
+        await using var session = Session.Start(loggers: loggerFactory);
         Console.CancelKeyPress += (_, e) =>
         {
             e.Cancel = true;
-            _ = engine.StopAsync();
+            _ = session.StopAsync();
         };
         try
         {
-            engine.Start();
-            await engine.Completion;
+            await session.Add(parsed, "download.txt").Completion;
             return 0;
         }
         catch (Exception ex)

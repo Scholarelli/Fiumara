@@ -9,7 +9,7 @@ namespace Fiumara.Core;
 
 // Accepts the connections peers open to us and reads their handshake just far enough to know which torrent they want,
 // then hands the socket to that torrent's event loop. It runs outside every loop, like the ticker: it never touches a
-// torrent's state, it only posts events. With one torrent the route is a comparison; a session will look it up.
+// torrent's state, it only posts events. Every handshake is a task of its own, so route is called from many threads.
 internal sealed partial class PeerListener(
     IPEndPoint endpoint,
     byte[] peerId,
@@ -118,7 +118,8 @@ internal sealed partial class PeerListener(
         [LoggerMessage(5003, LogLevel.Debug, "Peer {Endpoint} sent an invalid handshake: {Error} Disconnecting.")]
         public static partial void InvalidHandshake(ILogger logger, IPEndPoint? endpoint, string error);
 
-        [LoggerMessage(5004, LogLevel.Debug, "Peer {Endpoint} asked for torrent {InfoHash}, which is not ours. Disconnecting.")]
+        [LoggerMessage(5004, LogLevel.Debug,
+            "Peer {Endpoint} asked for torrent {InfoHash}, which is not running here. Disconnecting.")]
         public static partial void UnknownTorrent(ILogger logger, IPEndPoint? endpoint, string infoHash);
 
         [LoggerMessage(5005, LogLevel.Debug, "Peer {Endpoint} did not complete its handshake within {Timeout}. Disconnecting.")]
