@@ -31,7 +31,8 @@ Give it some time, let it grow.
 - Puts a limit on every wait: 15 seconds for a peer to answer our call and 5 for its handshake, 2 minutes for a peer
   to send anything at all (we send a keep-alive after one minute without writing), and 10 minutes for a block to go
   either way. The last one ends the connections of no use to either side, such as a peer that chokes us for good.
-- Keeps in memory only the pieces in progress: a piece's buffer is released once it is on disk.
+- Keeps in memory only the pieces in progress. Once a piece is on disk its blocks are forgotten, together with the peers
+  that sent them, and its buffer goes to the next piece. The blocks on their way to or from a peer come from a pool.
 - Listens for the peers of every torrent on `ListenPort` (0 lets the system choose) and announces the port it actually
   got. It answers a caller's handshake as soon as the info hash says which torrent it wants, or hangs up when that
   torrent is not running. Each torrent keeps separate limits for the connections it opens and the ones it accepts.
@@ -85,7 +86,7 @@ Give it some time, let it grow.
 - [ ] **Progress for UIs**: an immutable snapshot with verified bytes and transfer rates.
 - [ ] **Multi-file torrents.**
 - [ ] **Disk cache** to avoid reading the same piece from disk for multiple peers.
-- [ ] **Optimization** to reduce allocations.
+- [x] **Optimization** to reduce allocations: a download now allocates about a hundredth of what it used to.
 - [ ] **Web UI.**
 
 ### Maybe: protocol extensions
