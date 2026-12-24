@@ -66,6 +66,9 @@ public sealed partial class Session : IAsyncDisposable
     public TorrentHandle Add(TorrentInfo torrent, string downloadPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(downloadPath);
+        if (!torrent.IsSingleFile)
+            throw new NotSupportedException("Only torrents with a single file are supported for now.");
+
         var added = new TorrentHandle(torrent, Path.GetFullPath(downloadPath), PeerId,
             ListenPort ?? _options.ListenPort, _options, _loggers, _timeProvider);
 

@@ -46,7 +46,7 @@ public class TorrentParser
         return new TorrentInfo(
             result.DisplayName,
             announceUris,
-            result.FileMode is TorrentFileMode.Single,
+            result.Files is null or { Count: 1 }, // A folder with one file in it is still a single file
             result.TotalSize,
             result.OriginalInfoHashBytes,
             result.PieceSize,
