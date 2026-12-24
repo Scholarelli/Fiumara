@@ -89,12 +89,14 @@ public partial class TorrentHandle
     {
         var fileLength = _storage.ExistingLength();
         var restored = 0;
+        var buffer = new byte[Math.Min(_torrent.PieceLength, fileLength)];
         for (var i = 0; i < _torrent.PieceCount; i++)
         {
             var size = (int)_pieceManager.GetPiece(i).Size;
             if (i * _torrent.PieceLength + size > fileLength)
                 break;
-            if (_pieceManager.TryRestorePiece(i, await _storage.ReadBlockAsync(i, 0, size, stopping)))
+            await _storage.ReadBlockAsync(i, 0, buffer.AsMemory(0, size), stopping);
+            if (_pieceManager.TryRestorePiece(i, buffer.AsSpan(0, size)))
                 restored++;
         }
 

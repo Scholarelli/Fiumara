@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
@@ -110,6 +111,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         try
         {
             var lengthBuffer = new byte[4];
+            var blockFrame = new byte[PeerMessageCodec.BlockFrameLength];
             var receivedAnyMessage = false;
             while (!cancellationToken.IsCancellationRequested && _stream is { CanRead: true })
             {
@@ -126,10 +128,13 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                         return;
                 }
 
-                var messageBuffer = new byte[messageLength];
-                await _stream.ReadExactlyAsync(messageBuffer, silence.Token);
+                // The codec copies what it keeps, so each message can overwrite the one before
+                var frame = messageLength <= blockFrame.Length
+                    ? blockFrame.AsMemory(0, (int)messageLength)
+                    : new byte[messageLength];
+                await _stream.ReadExactlyAsync(frame, silence.Token);
 
-                if (!PeerMessageCodec.TryDecode(messageBuffer, out var decodedMessage, out var error))
+                if (!PeerMessageCodec.TryDecode(frame.Span, out var decodedMessage, out var error))
                 {
                     Log.MalformedMessage(_logger, endpoint, error);
                     Disconnect(DisconnectReason.Misbehaved);
@@ -235,9 +240,12 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     {
         try
         {
+            var output = new ArrayBufferWriter<byte>();
             await foreach (var message in _outbox.Reader.ReadAllAsync(cancellationToken))
             {
-                await _stream!.WriteAsync(PeerMessageCodec.Encode(message), cancellationToken);
+                output.ResetWrittenCount();
+                PeerMessageCodec.Encode(message, output);
+                await _stream!.WriteAsync(output.WrittenMemory, cancellationToken);
                 Volatile.Write(ref _lastWrite, Stopwatch.GetTimestamp());
                 if (message is PeerMessage.Piece piece)
                     _engineChannel!.TryWrite(new BlockSent(this, piece.Data.Length));

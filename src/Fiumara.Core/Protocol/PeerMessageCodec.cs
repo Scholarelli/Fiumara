@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Resources;
@@ -8,6 +9,9 @@ internal static class PeerMessageCodec
 {
     // a peer announcing more is broken or malicious, and must be refused before allocating anything
     internal const int MaxFrameLength = 1024 * 1024;
+
+    // A block after its id, piece index and offset: only the bitfield of a huge torrent is longer
+    internal const int BlockFrameLength = 9 + 16 * 1024;
 
     internal const int HandshakeLength = 68;
 
@@ -36,20 +40,23 @@ internal static class PeerMessageCodec
     };
 
     // The whole message, 4-byte length prefix included, ready to be written on the socket
-    internal static byte[] Encode(PeerMessage message) => message switch
+    internal static void Encode(PeerMessage message, IBufferWriter<byte> output)
     {
-        PeerMessage.KeepAlive => [0, 0, 0, 0],
-        PeerMessage.Choke => Frame(ChokeId),
-        PeerMessage.Unchoke => Frame(UnchokeId),
-        PeerMessage.Interested => Frame(InterestedId),
-        PeerMessage.NotInterested => Frame(NotInterestedId),
-        PeerMessage.Have m => Frame(HaveId, [m.PieceIndex]),
-        PeerMessage.Bitfield m => Frame(BitfieldId, [], m.Bits),
-        PeerMessage.Request m => Frame(RequestId, [m.PieceIndex, m.Offset, m.Length]),
-        PeerMessage.Piece m => Frame(PieceId, [m.PieceIndex, m.Offset], m.Data),
-        PeerMessage.Cancel m => Frame(CancelId, [m.PieceIndex, m.Offset, m.Length]),
-        _ => throw new ArgumentException($"{message.GetType().Name} cannot be encoded.", nameof(message))
-    };
+        switch (message)
+        {
+            case PeerMessage.KeepAlive: output.Write<byte>([0, 0, 0, 0]); break;
+            case PeerMessage.Choke: Frame(output, ChokeId); break;
+            case PeerMessage.Unchoke: Frame(output, UnchokeId); break;
+            case PeerMessage.Interested: Frame(output, InterestedId); break;
+            case PeerMessage.NotInterested: Frame(output, NotInterestedId); break;
+            case PeerMessage.Have m: Frame(output, HaveId, [m.PieceIndex]); break;
+            case PeerMessage.Bitfield m: Frame(output, BitfieldId, [], m.Bits); break;
+            case PeerMessage.Request m: Frame(output, RequestId, [m.PieceIndex, m.Offset, m.Length]); break;
+            case PeerMessage.Piece m: Frame(output, PieceId, [m.PieceIndex, m.Offset], m.Data); break;
+            case PeerMessage.Cancel m: Frame(output, CancelId, [m.PieceIndex, m.Offset, m.Length]); break;
+            default: throw new ArgumentException($"{message.GetType().Name} cannot be encoded.", nameof(message));
+        }
+    }
 
     // Decodes what follows the length prefix (id + payload)
     // Only the shape is checked: whether a piece index exists is for whoever knows the torrent.
@@ -226,16 +233,17 @@ internal static class PeerMessageCodec
         return true;
     }
 
-    private static byte[] Frame(byte id, ReadOnlySpan<int> fields = default, ReadOnlySpan<byte> data = default)
+    private static void Frame(IBufferWriter<byte> output, byte id, ReadOnlySpan<int> fields = default,
+        ReadOnlySpan<byte> data = default)
     {
         int payloadLength = fields.Length * 4 + data.Length;
-        var frame = new byte[5 + payloadLength];
+        var frame = output.GetSpan(5 + payloadLength);
         BinaryPrimitives.WriteInt32BigEndian(frame, 1 + payloadLength);
         frame[4] = id;
         for (int i = 0; i < fields.Length; i++)
-            BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(5 + i * 4), fields[i]);
-        data.CopyTo(frame.AsSpan(5 + fields.Length * 4));
-        return frame;
+            BinaryPrimitives.WriteInt32BigEndian(frame[(5 + i * 4)..], fields[i]);
+        data.CopyTo(frame[(5 + fields.Length * 4)..]);
+        output.Advance(5 + payloadLength);
     }
 
     private static int ReadField(ReadOnlySpan<byte> payload, int field) =>

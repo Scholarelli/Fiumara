@@ -21,27 +21,25 @@ internal sealed class PieceStorage(string path, long pieceLength) : IDisposable
         await RandomAccess.WriteAsync(Handle, data, pieceIndex * pieceLength, cancellationToken);
     }
 
-    public async Task<byte[]> ReadBlockAsync(int pieceIndex, int offset, int length,
+    // Fills the whole block
+    public async Task ReadBlockAsync(int pieceIndex, int offset, Memory<byte> block,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(pieceIndex);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)offset + length, pieceLength, nameof(length));
+        ArgumentOutOfRangeException.ThrowIfZero(block.Length, nameof(block));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)offset + block.Length, pieceLength, nameof(block));
 
-        var block = new byte[length];
         var position = pieceIndex * pieceLength + offset;
         var read = 0;
-        while (read < length)
+        while (read < block.Length)
         {
-            var count = await RandomAccess.ReadAsync(Handle, block.AsMemory(read), position + read, cancellationToken);
+            var count = await RandomAccess.ReadAsync(Handle, block[read..], position + read, cancellationToken);
             if (count == 0)
                 throw new EndOfStreamException($"The file ends inside the block at offset {offset} of piece {pieceIndex}.");
             read += count;
         }
-
-        return block;
     }
 
     // What an earlier run left on disk: 0 when there is no file yet
