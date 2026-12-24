@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Fiumara.Core.Protocol;
 
 // What peers say on the wire (BEP 3). Messages are plain data: turning them into bytes and back is PeerMessageCodec's job.
@@ -12,7 +14,8 @@ internal abstract record PeerMessage
     internal sealed record Have(int PieceIndex) : PeerMessage;
     internal sealed record Bitfield(byte[] Bits) : PeerMessage;
     internal sealed record Request(int PieceIndex, int Offset, int Length) : PeerMessage;
-    internal sealed record Piece(int PieceIndex, int Offset, byte[] Data) : PeerMessage;
+    // Whoever takes the message gives the block back. Only its first Length bytes are data.
+    internal sealed record Piece(int PieceIndex, int Offset, IMemoryOwner<byte> Block, int Length) : PeerMessage;
     internal sealed record Cancel(int PieceIndex, int Offset, int Length) : PeerMessage;
 
     // An id this client does not implement (e.g. extensions it never announced)

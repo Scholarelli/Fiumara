@@ -52,7 +52,9 @@ internal static class PeerMessageCodec
             case PeerMessage.Have m: Frame(output, HaveId, [m.PieceIndex]); break;
             case PeerMessage.Bitfield m: Frame(output, BitfieldId, [], m.Bits); break;
             case PeerMessage.Request m: Frame(output, RequestId, [m.PieceIndex, m.Offset, m.Length]); break;
-            case PeerMessage.Piece m: Frame(output, PieceId, [m.PieceIndex, m.Offset], m.Data); break;
+            case PeerMessage.Piece m:
+                Frame(output, PieceId, [m.PieceIndex, m.Offset], m.Block.Memory.Span[..m.Length]);
+                break;
             case PeerMessage.Cancel m: Frame(output, CancelId, [m.PieceIndex, m.Offset, m.Length]); break;
             default: throw new ArgumentException($"{message.GetType().Name} cannot be encoded.", nameof(message));
         }
@@ -107,7 +109,8 @@ internal static class PeerMessageCodec
             HaveId => new PeerMessage.Have(ReadField(payload, 0)),
             BitfieldId => new PeerMessage.Bitfield(payload.ToArray()),
             RequestId => new PeerMessage.Request(ReadField(payload, 0), ReadField(payload, 1), ReadField(payload, 2)),
-            PieceId => new PeerMessage.Piece(ReadField(payload, 0), ReadField(payload, 1), payload[8..].ToArray()),
+            PieceId => new PeerMessage.Piece(ReadField(payload, 0), ReadField(payload, 1), Rent(payload[8..]),
+                payload.Length - 8),
             CancelId => new PeerMessage.Cancel(ReadField(payload, 0), ReadField(payload, 1), ReadField(payload, 2)),
             _ => new PeerMessage.Unknown(id)
         };
@@ -244,6 +247,13 @@ internal static class PeerMessageCodec
             BinaryPrimitives.WriteInt32BigEndian(frame[(5 + i * 4)..], fields[i]);
         data.CopyTo(frame[(5 + fields.Length * 4)..]);
         output.Advance(5 + payloadLength);
+    }
+
+    private static IMemoryOwner<byte> Rent(ReadOnlySpan<byte> data)
+    {
+        var block = MemoryPool<byte>.Shared.Rent(data.Length);
+        data.CopyTo(block.Memory.Span);
+        return block;
     }
 
     private static int ReadField(ReadOnlySpan<byte> payload, int field) =>

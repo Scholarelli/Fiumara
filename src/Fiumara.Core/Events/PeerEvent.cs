@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 
@@ -23,7 +24,8 @@ public record PeerConnected(PeerConnection Peer, byte[] RemotePeerId) : PeerEven
 public record BitfieldReceived(PeerConnection Peer, bool[] BitField) : PeerEvent(Peer);
 public record HaveReceived(PeerConnection Peer, int PieceIndex) : PeerEvent(Peer);
 public record ChokeStateChanged(PeerConnection Peer, bool IsChoked) : PeerEvent(Peer);
-public record BlockReceived(PeerConnection Peer, int PieceIndex, int Offset, byte[] Data) : PeerEvent(Peer);
+// The event loop gives the block back
+public record BlockReceived(PeerConnection Peer, int PieceIndex, int Offset, IMemoryOwner<byte> Block, int Length) : PeerEvent(Peer);
 public record PeerDisconnected(PeerConnection Peer) : PeerEvent(Peer);
 public record InterestedStateChanged(PeerConnection Peer, bool IsInterested) : PeerEvent(Peer);
 public record RequestReceived(PeerConnection Peer, BlockRequest Request) : PeerEvent(Peer);

@@ -84,7 +84,7 @@ public class Piece
     // Every block has arrived. Once the piece is on disk, ask PieceManager.Has instead.
     public bool IsComplete() => InProgress && Blocks.All(b => b.State == State.Completed);
 
-    public void SaveBlock(Block block, byte[] data, PeerConnection sender)
+    public void SaveBlock(Block block, ReadOnlySpan<byte> data, PeerConnection sender)
     {
         data.CopyTo(Buffer.AsSpan((int)block.Offset));
         block.State = State.Completed;
@@ -295,7 +295,7 @@ public class PieceManager
         return new BlockRequest(piece.Index, (int)block.Offset, (int)block.Size);
     }
 
-    public BlockOutcome OnBlockReceived(PeerConnection sender, int pieceIndex, int offset, byte[] data)
+    public BlockOutcome OnBlockReceived(PeerConnection sender, int pieceIndex, int offset, ReadOnlySpan<byte> data)
     {
         if (pieceIndex < 0 || pieceIndex >= _pieces.Length) return BlockOutcome.Rejected;
 

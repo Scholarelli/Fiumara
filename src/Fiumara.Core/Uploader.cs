@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using Fiumara.Core.Storage;
@@ -52,9 +53,9 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         {
             var request = state.IncomingRequests[0];
             state.IncomingRequests.RemoveAt(0);
-            var data = new byte[request.Length];
-            await storage.ReadBlockAsync(request.PieceIndex, request.Offset, data);
-            peer.SendPiece(request.PieceIndex, request.Offset, data);
+            var block = MemoryPool<byte>.Shared.Rent(request.Length);
+            await storage.ReadBlockAsync(request.PieceIndex, request.Offset, block.Memory[..request.Length]);
+            peer.SendPiece(request.PieceIndex, request.Offset, block, request.Length);
             state.BlocksInFlight++;
             Log.BlockServed(logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length);
         }

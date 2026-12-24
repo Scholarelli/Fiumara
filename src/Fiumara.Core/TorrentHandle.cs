@@ -256,14 +256,14 @@ public partial class TorrentHandle
 
     private async Task HandleBlockReceived(BlockReceived b)
     {
-        var outcome = _pieceManager.OnBlockReceived(b.Peer, b.PieceIndex, b.Offset, b.Data);
+        var outcome = _pieceManager.OnBlockReceived(b.Peer, b.PieceIndex, b.Offset, b.Block.Memory.Span[..b.Length]);
         // Only the answer to one of our requests shows that the peer is serving us
         if (outcome is not (BlockOutcome.Rejected or BlockOutcome.Unrequested))
         {
             _swarm.Unsnub(b.Peer);
             _swarm.OnBlockExchanged(b.Peer);
         }
-        Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Data.Length, outcome);
+        Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Length, outcome);
 
         switch (outcome)
         {
@@ -287,7 +287,7 @@ public partial class TorrentHandle
                 Log.PieceCorrupted(_logger, b.PieceIndex);
                 break;
             case BlockOutcome.Rejected:
-                Log.InvalidBlock(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Data.Length);
+                Log.InvalidBlock(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Length);
                 b.Peer.Disconnect(DisconnectReason.Misbehaved);
                 break;
             // Not necessarily hostile: a peer that choked us may still answer, and when two peers were asked for a block
@@ -337,6 +337,9 @@ public partial class TorrentHandle
                     Log.InactivePeerEvent(_logger, peerEvent.Peer.Endpoint, peerEvent.GetType().Name);
                     break;
             }
+
+            // Stored or refused, nobody needs the block any more
+            (engineEvent as BlockReceived)?.Block.Dispose();
         }
     }
 
@@ -411,7 +414,7 @@ public partial class TorrentHandle
                 HandlePeerDisconnect(d.Peer, state);
                 break;
             case BlockReceived b:
-                state.BytesReceived += b.Data.Length;
+                state.BytesReceived += b.Length;
                 await HandleBlockReceived(b);
                 FillPeerPipeline(b.Peer, state);
                 break;

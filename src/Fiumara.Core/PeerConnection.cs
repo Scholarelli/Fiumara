@@ -157,7 +157,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                     PeerMessage.NotInterested => new InterestedStateChanged(this, false),
                     PeerMessage.Have have => OnHave(have.PieceIndex),
                     PeerMessage.Bitfield bitfield => OnBitfield(bitfield.Bits),
-                    PeerMessage.Piece piece => new BlockReceived(this, piece.PieceIndex, piece.Offset, piece.Data),
+                    PeerMessage.Piece piece =>
+                        new BlockReceived(this, piece.PieceIndex, piece.Offset, piece.Block, piece.Length),
                     PeerMessage.Request request =>
                         new RequestReceived(this, new BlockRequest(request.PieceIndex, request.Offset, request.Length)),
                     PeerMessage.Cancel cancel =>
@@ -232,7 +233,9 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
     public void SendBitfield(bool[] pieces) => Send(new PeerMessage.Bitfield(PeerMessageCodec.PackBitfield(pieces)));
 
-    public void SendPiece(int pieceIndex, int offset, byte[] data) => Send(new PeerMessage.Piece(pieceIndex, offset, data));
+    // The write loop gives the block back
+    public void SendPiece(int pieceIndex, int offset, IMemoryOwner<byte> block, int length) =>
+        Send(new PeerMessage.Piece(pieceIndex, offset, block, length));
 
     private void Send(PeerMessage message) => _outbox.Writer.TryWrite(message);
 
@@ -245,10 +248,11 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
             {
                 output.ResetWrittenCount();
                 PeerMessageCodec.Encode(message, output);
+                (message as PeerMessage.Piece)?.Block.Dispose();
                 await _stream!.WriteAsync(output.WrittenMemory, cancellationToken);
                 Volatile.Write(ref _lastWrite, Stopwatch.GetTimestamp());
                 if (message is PeerMessage.Piece piece)
-                    _engineChannel!.TryWrite(new BlockSent(this, piece.Data.Length));
+                    _engineChannel!.TryWrite(new BlockSent(this, piece.Length));
             }
         }
         catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
