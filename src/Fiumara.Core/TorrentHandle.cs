@@ -42,8 +42,8 @@ public partial class TorrentHandle : IAsyncDisposable
 
     public TorrentState State => _state;
 
-    // The port peers can connect to, and the one announced to the tracker. Null before StartAsync, and when the port
-    // could not be bound: the engine then works only on the connections it opens.
+    // The port peers can connect to, and the one announced to the tracker. Null until the torrent is running, and when
+    // the port could not be bound: the engine then works only on the connections it opens.
     public int? ListenPort => _listener?.Port;
 
     public Task Completion => _eventLoop
@@ -72,34 +72,20 @@ public partial class TorrentHandle : IAsyncDisposable
     }
 
 
-    public async Task StartAsync()
+    // Returns at once: checking the file on disk can take minutes, and it is the first thing the loop does. So the
+    // torrent can be stopped during the check too, and an error there ends it like any other, through Completion.
+    public void Start()
     {
         if (_state != TorrentState.NotStarted)
             throw new InvalidOperationException("TorrentHandle can be started only once.");
 
-        try
-        {
-            await RestorePiecesAsync();
-        }
-        catch
-        {
-            // Nothing else is open yet, and nothing else would ever close the file
-            _storage.Dispose();
-            _state = TorrentState.Failed;
-            throw;
-        }
-
-        // Before the loop's first announce: a peer that finds us through the tracker must find the port open
-        StartListening();
-
-        _state = TorrentState.Running;
-        _ticker = RunTickerAsync(_stopping.Token);
+        _state = TorrentState.Checking;
         _eventLoop = Task.Run(RunEventLoopAsync);
     }
 
     // What an earlier run left on disk counts as ours once its hash matches: we neither download it again nor report it
     // as left. Pieces lie in the file in order, so the first one the file does not hold whole ends the check.
-    private async Task RestorePiecesAsync()
+    private async Task RestorePiecesAsync(CancellationToken stopping)
     {
         var fileLength = _storage.ExistingLength();
         var restored = 0;
@@ -108,7 +94,7 @@ public partial class TorrentHandle : IAsyncDisposable
             var size = (int)_pieceManager.GetPiece(i).Size;
             if (i * _torrent.PieceLength + size > fileLength)
                 break;
-            if (_pieceManager.TryRestorePiece(i, await _storage.ReadBlockAsync(i, 0, size)))
+            if (_pieceManager.TryRestorePiece(i, await _storage.ReadBlockAsync(i, 0, size, stopping)))
                 restored++;
         }
 
@@ -143,6 +129,8 @@ public partial class TorrentHandle : IAsyncDisposable
         if (_eventLoop is null)
             return;
 
+        // During the check nobody reads the events yet: only the token can end it
+        await _stopping.CancelAsync();
         _eventChannel.Writer.TryWrite(new StopRequested());
         await _eventLoop.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
@@ -175,7 +163,17 @@ public partial class TorrentHandle : IAsyncDisposable
         var outcome = TorrentState.Stopped;
         try
         {
+            await RestorePiecesAsync(_stopping.Token);
+
+            // Before the first announce: a peer that finds us through the tracker must find the port open
+            StartListening();
+            _state = TorrentState.Running;
+            _ticker = RunTickerAsync(_stopping.Token);
             await ProcessEventsAsync();
+        }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+        {
+            // Stopped during the check
         }
         catch (Exception ex)
         {

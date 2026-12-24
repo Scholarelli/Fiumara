@@ -37,7 +37,7 @@ class Program
         };
         try
         {
-            await engine.StartAsync();
+            engine.Start();
             await engine.Completion;
             return 0;
         }
