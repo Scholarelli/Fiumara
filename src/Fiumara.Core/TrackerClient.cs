@@ -53,7 +53,10 @@ public class TrackerClient(string PeerId)
             queryParams["event"] = request.Event.ToString().ToLowerInvariant();
 
         var uri = new UriBuilder(request.Tracker);
-        uri.Query = string.Join("&", queryParams.Select(kvp => $"{kvp.Key}={kvp.Value}"));
+        // A private tracker may keep the user's key here
+        if (uri.Query.Length > 1)
+            uri.Query += "&";
+        uri.Query += string.Join("&", queryParams.Select(kvp => $"{kvp.Key}={kvp.Value}"));
         var response = await _httpClient.GetAsync(uri.Uri, cancellationToken);
 
         response.EnsureSuccessStatusCode();
