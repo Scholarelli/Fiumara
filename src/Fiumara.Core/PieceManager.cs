@@ -114,9 +114,13 @@ public class PieceManager
     private readonly Dictionary<Piece, SuspectPiece> _suspects = [];
     private readonly HashSet<PeerConnection> _liars = [];
 
+    // Created once: written where it is used, this lambda would be a new object on every call
+    private readonly Func<Block, bool> _isFree;
+
     public PieceManager(TorrentInfo torrent, RequestsRegister? requests = null)
     {
         _requests = requests ?? new RequestsRegister();
+        _isFree = b => b.State == State.Missing && !_requests.IsPending(b);
 
         int totalPieces = torrent.PieceCount;
         _pieces = new Piece[totalPieces];
@@ -228,13 +232,13 @@ public class PieceManager
 
         // Gotta finish what we started man
         var partialPieces = _pieces
-            .FirstOrDefault(p => IsPartial(p) && peerHas[p.Index] && CanAsk(p, peer));
+            .FirstOrDefault(p => !Has(p.Index) && peerHas[p.Index] && IsPartial(p) && CanAsk(p, peer));
         if(partialPieces != null) return partialPieces;
 
         var candidatePieces = _pieces.Where(p =>
-            !p.IsComplete() &&
-            !IsFullyRequested(p) &&
+            !Has(p.Index) &&
             peerHas[p.Index] &&
+            !IsFullyRequested(p) &&
             CanAsk(p, peer));
 
 
@@ -341,12 +345,9 @@ public class PieceManager
             suspect.Source = null;
     }
 
-    private bool IsFullyRequested(Piece piece) =>
-        piece.Blocks.All(b => b.State == State.Completed || _requests.IsPending(b));
+    private bool IsFullyRequested(Piece piece) => !piece.Blocks.Any(_isFree);
 
-    private bool IsPartial(Piece piece) =>
-        piece.Blocks.Any(b => b.State == State.Completed || _requests.IsPending(b)) && !IsFullyRequested(piece);
+    private bool IsPartial(Piece piece) => piece.Blocks.Any(_isFree) && !piece.Blocks.All(_isFree);
 
-    private Block? NextFreeBlock(Piece piece) =>
-        piece.Blocks.FirstOrDefault(b => b.State == State.Missing && !_requests.IsPending(b));
+    private Block? NextFreeBlock(Piece piece) => piece.Blocks.FirstOrDefault(_isFree);
 }
