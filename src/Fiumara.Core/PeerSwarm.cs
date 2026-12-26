@@ -17,8 +17,8 @@ internal sealed class PeerState(int pieceCount)
     public bool AmChoking { get; set; } = true;
     // When we last unchoked the peer: null if we never have
     public long? UnchokedAt { get; set; }
-    // While we seed, the peers take turns in the order they started waiting: when they became interested or we choked
-    // them, whichever came last
+    // The peers that give us nothing take turns in the order they started waiting: when they became interested or we
+    // choked them, whichever came last
     public long WaitingSince { get; set; }
     public long BytesReceived { get; set; }
     public long BytesReceivedAtRechoke { get; set; }
@@ -101,10 +101,6 @@ internal partial class PeerSwarm
     private readonly ILoggerFactory _loggers;
     private readonly ILogger<PeerSwarm> _logger;
     private readonly TimeProvider _timeProvider;
-    private long? _lastRechoke;
-    private long? _lastOptimisticRotation;
-    private PeerConnection? _optimistic;
-
 
     internal PeerSwarm(TorrentInfo torrent, string peerId, ChannelWriter<EngineEvent> events, ISwarmOptions options,
         ILoggerFactory loggers, TimeProvider timeProvider)
@@ -351,64 +347,50 @@ internal partial class PeerSwarm
             Unsnub(peer);
     }
 
-    // A peer joins the queue for the seeding turns at the back: it cannot jump it by toggling its interest
-    public void OnPeerInterest(PeerConnection peer, bool interested)
+    // A peer joins the line for the turns at the back: it cannot jump it by toggling its interest. True when it has just
+    // joined it.
+    public bool OnPeerInterest(PeerConnection peer, bool interested)
     {
         if (!TryGetState(peer, out var state) || state.PeerInterested == interested)
-            return;
+            return false;
 
         state.PeerInterested = interested;
-        if (!interested)
-            return;
-
-        state.WaitingSince = _timeProvider.GetTimestamp();
-        FillFreeSlots();
+        if (interested)
+            state.WaitingSince = _timeProvider.GetTimestamp();
+        return interested;
     }
 
-    // Between two rechokes, without choking anybody: the next one still decides who keeps the slot
-    private void FillFreeSlots()
-    {
-        var free = _options.UnchokeSlots - _activePeers.Values.Count(state => !state.AmChoking);
-        var waiting = _activePeers
-            .Where(peer => peer.Value is { PeerInterested: true, AmChoking: true, IsSnubbed: false })
-            .OrderBy(peer => peer.Value.WaitingSince);
-        foreach (var (peer, state) in waiting.Take(free))
-            SetChoking(peer, state, choking: false);
-    }
-
-    public void RechokeIfDue(bool seeding)
+    // What the choker needs to know of each peer
+    public IReadOnlyList<ChokeCandidate> GetCandidates(bool downloading)
     {
         var now = _timeProvider.GetTimestamp();
-        if (_lastRechoke is not null && _timeProvider.GetElapsedTime(_lastRechoke.Value, now) < _options.RechokeInterval)
-            return;
-
-        var rotate = _lastOptimisticRotation is null
-                     || _timeProvider.GetElapsedTime(_lastOptimisticRotation.Value, now) >= _options.OptimisticUnchokeInterval;
-        var candidates = _activePeers
+        return _activePeers
             .Where(peer => peer.Value.IsAdmitted)
             .Select(peer => new ChokeCandidate(peer.Key, peer.Value.PeerInterested, peer.Value.IsSnubbed,
-                peer.Value.BytesReceived - peer.Value.BytesReceivedAtRechoke, Newcomer: peer.Value.UnchokedAt is null,
+                peer.Value.BytesReceived - peer.Value.BytesReceivedAtRechoke, downloading,
+                Newcomer: peer.Value.UnchokedAt is null,
                 Unchoked: peer.Value is { AmChoking: false, UnchokedAt: { } since }
                     ? _timeProvider.GetElapsedTime(since, now)
                     : null,
                 Waiting: _timeProvider.GetElapsedTime(peer.Value.WaitingSince, now)))
             .ToList();
-        var decision = Choker.Decide(candidates, _options.UnchokeSlots, _optimistic, rotate, Random.Shared,
-            seeding ? _options.SeedingTurn : null);
-
-        if (rotate || !ReferenceEquals(decision.Optimistic, _optimistic))
-            _lastOptimisticRotation = now;
-        _optimistic = decision.Optimistic;
-        _lastRechoke = now;
-
-        foreach (var (peer, state) in _activePeers)
-        {
-            state.BytesReceivedAtRechoke = state.BytesReceived;
-            SetChoking(peer, state, !decision.Unchoked.Contains(peer));
-        }
     }
 
-    private void SetChoking(PeerConnection peer, PeerState state, bool choking)
+    // What a peer gives us counts from one round of the choker to the next
+    public void StartCountingAgain()
+    {
+        foreach (var state in _activePeers.Values)
+            state.BytesReceivedAtRechoke = state.BytesReceived;
+    }
+
+    // A peer that came after the choker asked for them is not in the decision, and stays choked
+    public void Apply(ChokeDecision decision)
+    {
+        foreach (var (peer, state) in _activePeers)
+            SetChoking(peer, state, !decision.Unchoked.Contains(peer), ReferenceEquals(peer, decision.Optimistic));
+    }
+
+    private void SetChoking(PeerConnection peer, PeerState state, bool choking, bool optimistic)
     {
         if (state.AmChoking == choking)
             return;
@@ -425,7 +407,7 @@ internal partial class PeerSwarm
         else
         {
             state.UnchokedAt = _timeProvider.GetTimestamp();
-            Log.PeerUnchoked(_logger, peer.Endpoint, ReferenceEquals(peer, _optimistic));
+            Log.PeerUnchoked(_logger, peer.Endpoint, optimistic);
         }
     }
 

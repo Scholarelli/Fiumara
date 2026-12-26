@@ -32,6 +32,7 @@ public partial class TorrentHandle
     private Task? _ticker;
 
     private readonly PeerSwarm _swarm;
+    private readonly Action _onPeerInterested;
     private readonly int _listenPort;
     private readonly ILogger<TorrentHandle> _logger;
     private readonly FiumaraOptions _options;
@@ -48,8 +49,8 @@ public partial class TorrentHandle
     internal string DownloadPath { get; }
     internal IReadOnlyList<StoredFile> Files { get; }
 
-    // Where the listener hands over the peers that call for this torrent. Null when the loop is not running: nobody
-    // would take them during the check, nor while the rest closes.
+    // Where the session reaches the loop: the listener with the peers that call for this torrent, and the choker. Null
+    // when the loop is not running: nobody would answer during the check, nor while the rest closes.
     internal ChannelWriter<EngineEvent>? Arrivals =>
         _state == TorrentState.Running && !_closing ? _eventChannel.Writer : null;
 
@@ -57,8 +58,9 @@ public partial class TorrentHandle
                               ?? throw new InvalidOperationException("TorrentHandle has not been started.");
 
     internal TorrentHandle(TorrentInfo torrent, string downloadPath, string peerId, int listenPort,
-        FiumaraOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
+        Action onPeerInterested, FiumaraOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
     {
+        _onPeerInterested = onPeerInterested;
         _torrent = torrent;
         InfoHashes = [.. torrent.InfoHashes.Select(Convert.ToHexString)];
         InfoHashV2 = torrent.InfoHashV2?.ToArray();
@@ -244,6 +246,9 @@ public partial class TorrentHandle
                 case DiskFailed failed:
                     Log.LastWritesFailed(_logger, failed.Error);
                     break;
+                case PeersWanted wanted:
+                    wanted.Answer.TrySetResult([]);
+                    break;
             }
     }
 
@@ -423,6 +428,14 @@ public partial class TorrentHandle
                         arrived.Client, arrived.Endpoint, arrived.RemotePeerId, arrived.InfoHash,
                         arrived.KnowsExtensions);
                     break;
+                case PeersWanted wanted:
+                    wanted.Answer.TrySetResult(_swarm.GetCandidates(downloading: !_pieceManager.HasAllPieces));
+                    if (wanted.ForRound)
+                        _swarm.StartCountingAgain();
+                    break;
+                case SlotsGiven given:
+                    _swarm.Apply(given.Decision);
+                    break;
                 case TrackerAnswered answered:
                     OnTrackerAnswered(answered);
                     break;
@@ -453,7 +466,6 @@ public partial class TorrentHandle
             _swarm.Snub(peer);
         _swarm.DisconnectExpiredSnubs();
         _swarm.DisconnectIdlePeers();
-        _swarm.RechokeIfDue(seeding: _pieceManager.HasAllPieces);
         AssertAvailability();
         _pieceManager.AssertPieceStates();
         var sinceLastTick = _timeProvider.GetElapsedTime(_lastTick);
@@ -566,7 +578,8 @@ public partial class TorrentHandle
                 _pieceManager.ReleaseHashes(h.Peer);
                 break;
             case InterestedStateChanged i:
-                _swarm.OnPeerInterest(i.Peer, i.IsInterested);
+                if (_swarm.OnPeerInterest(i.Peer, i.IsInterested))
+                    _onPeerInterested();
                 if (i.IsInterested)
                     Log.PeerInterested(_logger, i.Peer.Endpoint);
                 else

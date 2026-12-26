@@ -13,6 +13,10 @@ public interface ISwarmOptions
     TimeSpan PeerTimeout { get; }
     TimeSpan SnubTimeout { get; }
     TimeSpan IdleTimeout { get; }
+}
+
+public interface IChokerOptions
+{
     int UnchokeSlots { get; }
     TimeSpan RechokeInterval { get; }
     TimeSpan OptimisticUnchokeInterval { get; }
@@ -21,7 +25,7 @@ public interface ISwarmOptions
 
 // Behaviour the host (CLI, tests, a future web UI) can change; the defaults are what the engine always did.
 // Protocol constants (block size, message ids, handshake layout) are not settings and stay in the code.
-public record FiumaraOptions : ISwarmOptions
+public record FiumaraOptions : ISwarmOptions, IChokerOptions
 {
     public static FiumaraOptions Default { get; } = new();
 
@@ -57,11 +61,13 @@ public record FiumaraOptions : ISwarmOptions
     // How long a connection may go without a block either way, sent or received, before we drop it
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(10);
 
+    // Peers we upload to at the same time, whichever torrents they are on
     public int UnchokeSlots { get; init; } = 4;
     public TimeSpan RechokeInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan OptimisticUnchokeInterval { get; init; } = TimeSpan.FromSeconds(30);
 
-    // Once we have every piece, how long each interested peer keeps a regular slot before the next one in line gets it
+    // How long a peer that gives us nothing keeps a regular slot before the next one in line gets it: on the torrents we
+    // seed, all of them
     public TimeSpan SeedingTurn { get; init; } = TimeSpan.FromSeconds(30);
 
     // Where we listen for peers. The port is the one announce    d to the tracker, and 0 lets the system choose it.

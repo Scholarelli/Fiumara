@@ -26,6 +26,12 @@ internal sealed record PeerArrived(
 internal sealed record TrackerAnswered(AnnounceRequest Request, AnnounceResponse Response) : EngineEvent;
 internal sealed record AnnounceFailed(AnnounceRequest Request, string Reason) : EngineEvent;
 
+// The choker of the session asks each torrent for its peers, then tells them all which ones have a slot. Between two
+// rounds it only wants to give out the free slots.
+internal sealed record PeersWanted(TaskCompletionSource<IReadOnlyList<ChokeCandidate>> Answer, bool ForRound)
+    : EngineEvent;
+internal sealed record SlotsGiven(ChokeDecision Decision) : EngineEvent;
+
 public abstract record PeerEvent(PeerConnection Peer) : EngineEvent;
 
 public record PeerConnected(PeerConnection Peer, byte[] RemotePeerId) : PeerEvent(Peer);

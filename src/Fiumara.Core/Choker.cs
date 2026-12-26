@@ -2,10 +2,11 @@ using System.Diagnostics;
 
 namespace Fiumara.Core;
 
-// Newcomer: we have never unchoked the peer. Unchoked: how long we have been unchoking it, null while we choke it.
-// Waiting: how long since it last became interested or was choked by us, whichever came last.
+// Downloading: we still lack a piece of its torrent. Newcomer: we have never unchoked the peer. Unchoked: how long we have
+// been unchoking it, null while we choke it. Waiting: how long since it last became interested or was choked by us,
+// whichever came last.
 internal readonly record struct ChokeCandidate(PeerConnection Peer, bool Interested, bool Snubbing, long BytesReceived,
-    bool Newcomer = false, TimeSpan? Unchoked = null, TimeSpan Waiting = default);
+    bool Downloading = true, bool Newcomer = false, TimeSpan? Unchoked = null, TimeSpan Waiting = default);
 
 internal sealed record ChokeDecision(IReadOnlySet<PeerConnection> Unchoked, PeerConnection? Optimistic);
 
@@ -15,16 +16,16 @@ internal static class Choker
     // to upload yet, so the optimistic slot is its only way in.
     public const int NewcomerWeight = 3;
 
-    // While we download, the regular slots go to the peers that gave us the most. Once we have everything nobody gives
-    // us anything, and the peers take turns of seedingTurn instead.
+    // The peers of every torrent compete together. The regular slots go to those that gave us the most, and what they
+    // leave over goes to the others in turns: on a torrent we seed nobody can give us anything.
     public static ChokeDecision Decide(IReadOnlyList<ChokeCandidate> candidates, int slots,
-        PeerConnection? optimistic, bool rotateOptimistic, Random random, TimeSpan? seedingTurn = null)
+        PeerConnection? optimistic, bool rotateOptimistic, Random random, TimeSpan turn)
     {
         var interested = candidates.Where(c => c.Interested).ToList();
-        var regular = (seedingTurn is { } turn
-                ? TakeTurns(interested, slots - 1, optimistic, turn)
-                : TitForTat(interested, slots - 1))
-            .ToList();
+        var willing = interested.Where(c => !c.Snubbing).ToList();
+        var givers = willing.Where(c => c.Downloading && c.BytesReceived > 0).OrderByDescending(c => c.BytesReceived);
+        var regular = givers.Concat(InLine(willing, optimistic, turn))
+            .Select(c => c.Peer).Distinct().Take(slots - 1).ToList();
         var others = interested.Where(c => !regular.Contains(c.Peer)).ToList();
 
         if (rotateOptimistic || optimistic is null || !others.Any(c => ReferenceEquals(c.Peer, optimistic)))
@@ -36,19 +37,28 @@ internal static class Choker
         return new ChokeDecision(unchoked, optimistic);
     }
 
-    private static IEnumerable<PeerConnection> TitForTat(List<ChokeCandidate> interested, int slots) =>
-        interested.Where(c => !c.Snubbing).OrderByDescending(c => c.BytesReceived).Take(slots).Select(c => c.Peer);
+    // Between two rounds, for the slots that nobody holds: they go to the peers that have waited longest. Nobody is choked
+    // for it, and the next round still decides who keeps a slot.
+    public static ChokeDecision FillFreeSlots(IReadOnlyList<ChokeCandidate> candidates, int slots,
+        PeerConnection? optimistic)
+    {
+        var unchoked = candidates.Where(c => c.Unchoked is not null).Select(c => c.Peer)
+            .ToHashSet<PeerConnection>(ReferenceEqualityComparer.Instance);
+        unchoked.UnionWith(candidates.Where(c => c is { Interested: true, Snubbing: false, Unchoked: null })
+            .OrderByDescending(c => c.Waiting).Select(c => c.Peer).Take(slots - unchoked.Count).ToList());
+        return new ChokeDecision(unchoked, optimistic);
+    }
 
     // A turn keeps its slot until it has lasted its length. The optimistic unchoke is a turn too, but not a regular one
     // that would go on after the rotation. A free slot goes to the peer that has waited longest, and a peer whose turn
     // is over goes on only when nobody waits.
-    private static IEnumerable<PeerConnection> TakeTurns(List<ChokeCandidate> interested, int slots,
-        PeerConnection? optimistic, TimeSpan turn)
+    private static IEnumerable<ChokeCandidate> InLine(List<ChokeCandidate> willing, PeerConnection? optimistic,
+        TimeSpan turn)
     {
-        var running = interested.Where(c => c.Unchoked < turn && !ReferenceEquals(c.Peer, optimistic)).ToList();
-        var waiting = interested.Where(c => c.Unchoked is null).OrderByDescending(c => c.Waiting);
-        var over = interested.Where(c => c.Unchoked is not null).Except(running);
-        return running.Concat(waiting).Concat(over).Take(slots).Select(c => c.Peer);
+        var running = willing.Where(c => c.Unchoked < turn && !ReferenceEquals(c.Peer, optimistic)).ToList();
+        var waiting = willing.Where(c => c.Unchoked is null).OrderByDescending(c => c.Waiting);
+        var over = willing.Where(c => c.Unchoked is not null).Except(running);
+        return running.Concat(waiting).Concat(over);
     }
 
     // The current optimistic peer goes again only when nobody else can

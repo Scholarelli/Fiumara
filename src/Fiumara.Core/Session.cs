@@ -14,6 +14,7 @@ public sealed partial class Session : IAsyncDisposable
     private readonly ILoggerFactory _loggers;
     private readonly ILogger<Session> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly GlobalChoker _choker;
     private PeerListener? _listener;
 
     private readonly Lock _gate = new();
@@ -26,6 +27,7 @@ public sealed partial class Session : IAsyncDisposable
         _loggers = loggers;
         _logger = loggers.CreateLogger<Session>();
         _timeProvider = timeProvider;
+        _choker = new GlobalChoker(RunningTorrents, options, loggers.CreateLogger<GlobalChoker>(), timeProvider);
     }
 
     // What we call ourselves in the extended handshake
@@ -45,6 +47,7 @@ public sealed partial class Session : IAsyncDisposable
 
         var session = new Session(options, loggers ?? NullLoggerFactory.Instance, timeProvider ?? TimeProvider.System);
         session.StartListening();
+        session._choker.Start();
         return session;
     }
 
@@ -71,7 +74,7 @@ public sealed partial class Session : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(downloadPath);
         var added = new TorrentHandle(torrent, Path.GetFullPath(downloadPath), PeerId,
-            ListenPort ?? _options.ListenPort, _options, _loggers, _timeProvider);
+            ListenPort ?? _options.ListenPort, _choker.OnPeerInterested, _options, _loggers, _timeProvider);
 
         // Started inside the lock: a session that is stopping either refuses the torrent or finds it here, running
         lock (_gate)
@@ -113,6 +116,13 @@ public sealed partial class Session : IAsyncDisposable
                 : null;
     }
 
+    // Once each: a hybrid is in the list twice
+    private IReadOnlyList<ChannelWriter<EngineEvent>> RunningTorrents()
+    {
+        lock (_gate)
+            return [.. _torrents.Values.Distinct().Select(t => t.Arrivals).OfType<ChannelWriter<EngineEvent>>()];
+    }
+
     public async Task StopAsync()
     {
         TorrentHandle[] torrents;
@@ -124,6 +134,7 @@ public sealed partial class Session : IAsyncDisposable
 
         // First thing first so that no new peer connections are accepted while torrent is stopping
         _listener?.Dispose();
+        await _choker.StopAsync();
         // All at once
         await Task.WhenAll(torrents.Select(torrent => torrent.StopAsync()));
     }
