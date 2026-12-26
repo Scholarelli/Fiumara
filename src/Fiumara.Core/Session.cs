@@ -62,13 +62,11 @@ public sealed partial class Session : IAsyncDisposable
         }
     }
 
+    // The path is the file itself when the torrent has only one, and the folder for all of them when it has more.
     // Returns at once, with the torrent at work: its State and its Completion tell how it goes
     public TorrentHandle Add(TorrentInfo torrent, string downloadPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(downloadPath);
-        if (!torrent.IsSingleFile)
-            throw new NotSupportedException("Only torrents with a single file are supported for now.");
-
         var added = new TorrentHandle(torrent, Path.GetFullPath(downloadPath), PeerId,
             ListenPort ?? _options.ListenPort, _options, _loggers, _timeProvider);
 
@@ -79,8 +77,8 @@ public sealed partial class Session : IAsyncDisposable
             if (_torrents.ContainsKey(added.InfoHash))
                 throw new InvalidOperationException($"Torrent {added.InfoHash} is already in the session.");
             // Whatever the case: on Windows and on most Macs it makes no difference to the file
-            if (_torrents.Values.Any(t =>
-                    t.DownloadPath.Equals(added.DownloadPath, StringComparison.OrdinalIgnoreCase)))
+            var paths = added.Files.Select(f => f.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (_torrents.Values.Any(t => paths.Overlaps(t.Files.Select(f => f.FullPath))))
                 throw new InvalidOperationException($"Another torrent already writes to {added.DownloadPath}.");
 
             _torrents.Add(added.InfoHash, added);

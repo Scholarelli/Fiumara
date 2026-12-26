@@ -41,6 +41,7 @@ public partial class TorrentHandle
 
     internal string InfoHash { get; }
     internal string DownloadPath { get; }
+    internal IReadOnlyList<StoredFile> Files { get; }
 
     // Where the listener hands over the peers that call for this torrent. Null when it is not running: nobody would
     // take them during the check, nor after an error.
@@ -55,6 +56,7 @@ public partial class TorrentHandle
         _torrent = torrent;
         InfoHash = Convert.ToHexString([.. torrent.InfoHash]);
         DownloadPath = downloadPath;
+        Files = StoredFile.Place(torrent, downloadPath);
         _listenPort = listenPort;
         _options = options;
         _logger = loggers.CreateLogger<TorrentHandle>();
@@ -67,7 +69,7 @@ public partial class TorrentHandle
         _announcer = new Announcer(_torrent.AnnounceList, _options.TrackerRetryInterval, _timeProvider);
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
-        _storage = new PieceStorage(StoredFile.Place(_torrent, DownloadPath), _torrent.PieceLength);
+        _storage = new PieceStorage(Files, _torrent.PieceLength);
         _uploader = new Uploader(_pieceManager, _storage, loggers.CreateLogger<Uploader>());
     }
 
@@ -136,6 +138,7 @@ public partial class TorrentHandle
         try
         {
             await RestorePiecesAsync(_stopping.Token);
+            _storage.CreateEmptyFiles();
 
             // Before the first announce: a peer that finds us through the tracker must find us ready to take its call
             _state = TorrentState.Running;

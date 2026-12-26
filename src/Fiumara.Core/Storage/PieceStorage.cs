@@ -65,6 +65,17 @@ internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLe
         }
     }
 
+    // No piece has a part in them, so no write would ever create them
+    public void CreateEmptyFiles()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        foreach (var file in files.Where(f => f.Length == 0 && !File.Exists(f.FullPath)))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file.FullPath)!);
+            File.Create(file.FullPath).Dispose();
+        }
+    }
+
     private SafeFileHandle OpenToWrite(int file)
     {
         if (_handles[file] is null)

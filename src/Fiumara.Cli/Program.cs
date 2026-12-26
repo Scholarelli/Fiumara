@@ -37,7 +37,7 @@ class Program
         };
         try
         {
-            await session.Add(parsed, "download.txt").Completion;
+            await session.Add(parsed, parsed.IsSingleFile ? "download.txt" : "download").Completion;
             return 0;
         }
         catch (Exception ex)
