@@ -257,10 +257,13 @@ public class PieceManager
     public Piece? GetNextPieceToDownload(bool[] peerHas, PeerConnection? peer = null)
     {
 
-        // Gotta finish what we started man
-        foreach (var piece in _inProgress)
+        // Gotta finish what we started man. From the newest: the older ones have usually been asked for in full.
+        for (var i = _inProgress.Count - 1; i >= 0; i--)
+        {
+            var piece = _inProgress[i];
             if (peerHas[piece.Index] && CanAsk(piece, peer) && NextFreeBlock(piece) is not null)
                 return piece;
+        }
 
         var candidatePieces = _pieces.Where(p => !Has(p.Index) && !p.InProgress && peerHas[p.Index]);
 
