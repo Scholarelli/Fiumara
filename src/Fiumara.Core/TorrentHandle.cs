@@ -27,6 +27,7 @@ public partial class TorrentHandle
 
     private readonly TorrentInfo _torrent;
     private readonly PieceStorage _storage;
+    private readonly DiskWorker _disk;
     private readonly Uploader _uploader;
     private Task? _ticker;
 
@@ -38,6 +39,7 @@ public partial class TorrentHandle
     private readonly CancellationTokenSource _stopping = new();
     private Task? _eventLoop;
     private volatile TorrentState _state = TorrentState.NotStarted;
+    private volatile bool _closing;
 
     public TorrentState State => _state;
 
@@ -46,9 +48,10 @@ public partial class TorrentHandle
     internal string DownloadPath { get; }
     internal IReadOnlyList<StoredFile> Files { get; }
 
-    // Where the listener hands over the peers that call for this torrent. Null when it is not running: nobody would
-    // take them during the check, nor after an error.
-    internal ChannelWriter<EngineEvent>? Arrivals => _state == TorrentState.Running ? _eventChannel.Writer : null;
+    // Where the listener hands over the peers that call for this torrent. Null when the loop is not running: nobody
+    // would take them during the check, nor while the rest closes.
+    internal ChannelWriter<EngineEvent>? Arrivals =>
+        _state == TorrentState.Running && !_closing ? _eventChannel.Writer : null;
 
     public Task Completion => _eventLoop
                               ?? throw new InvalidOperationException("TorrentHandle has not been started.");
@@ -74,7 +77,8 @@ public partial class TorrentHandle
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
         _storage = new PieceStorage(Files, _torrent.PieceLength);
-        _uploader = new Uploader(_pieceManager, _storage, loggers.CreateLogger<Uploader>());
+        _disk = new DiskWorker(_storage, _eventChannel.Writer);
+        _uploader = new Uploader(_pieceManager, _disk, loggers.CreateLogger<Uploader>());
     }
 
 
@@ -159,6 +163,8 @@ public partial class TorrentHandle
         {
             await RestorePiecesAsync(_stopping.Token);
             _storage.CreateEmptyFiles();
+            // From here on the files are the worker's
+            _disk.Start();
 
             // Before the first announce: a peer that finds us through the tracker must find us ready to take its call
             _state = TorrentState.Running;
@@ -186,14 +192,15 @@ public partial class TorrentHandle
 
     private async Task ShutDownAsync()
     {
-        // First, so that no peer arrives while the rest closes: from here on the listener cannot hand one over, and
-        // closes it itself
-        _eventChannel.Writer.TryComplete();
-        CloseArrivals();
+        _closing = true;
         await _stopping.CancelAsync();
         if (_ticker is not null)
             await _ticker;
         _swarm.DisconnectAll();
+        await _disk.StopAsync();
+        // From here on a listener that was handing over a peer cannot do it any more, and closes it itself
+        _eventChannel.Writer.TryComplete();
+        DrainEvents();
         // The numbers are final as soon as the loop stops, but the peers go first: nothing serves them any more, and they
         // should not wait on the tracker
         await Task.WhenAll(_announcers.SelectMany(a =>
@@ -221,12 +228,22 @@ public partial class TorrentHandle
         }
     }
 
-    // Peers that connected to us but never reached the loop: nobody else holds their sockets
-    private void CloseArrivals()
+    // What came once the loop had ended: peers whose sockets nobody else holds, and the last pieces written
+    private void DrainEvents()
     {
         while (_eventChannel.Reader.TryRead(out var engineEvent))
-            if (engineEvent is PeerArrived arrived)
-                arrived.Client.Dispose();
+            switch (engineEvent)
+            {
+                case PeerArrived arrived:
+                    arrived.Client.Dispose();
+                    break;
+                case PieceWritten written:
+                    CountPiece(written.PieceIndex);
+                    break;
+                case DiskFailed failed:
+                    Log.LastWritesFailed(_logger, failed.Error);
+                    break;
+            }
     }
 
     private void AnnounceIfDue()
@@ -294,7 +311,7 @@ public partial class TorrentHandle
         _swarm.OnPeerDisconnected(deadPeer);
     }
 
-    private async Task HandleBlockReceived(BlockReceived b)
+    private void HandleBlockReceived(BlockReceived b)
     {
         var outcome = _pieceManager.OnBlockReceived(b.Peer, b.PieceIndex, b.Offset, b.Block.Memory.Span[..b.Length]);
         // Only the answer to one of our requests shows that the peer is serving us
@@ -305,7 +322,7 @@ public partial class TorrentHandle
         }
         Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Length, outcome);
 
-        // Before the write to disk: the sooner they leave, the fewer blocks arrive twice
+        // The sooner they leave, the fewer blocks arrive twice
         var cancels = _pieceManager.TakeCancels();
         foreach (var (peer, request) in cancels)
         {
@@ -318,17 +335,7 @@ public partial class TorrentHandle
             case BlockOutcome.PieceVerified:
                 var piece = _pieceManager.GetPiece(b.PieceIndex);
                 Log.PieceVerified(_logger, piece.Index);
-                await _storage.WritePieceAsync(piece.Index, piece.Data);
-                _pieceManager.OnPieceWritten(piece.Index);
-                _bytesDownloaded += piece.Size;
-                _swarm.BroadcastHave(piece.Index);
-                if (_pieceManager.HasAllPieces)
-                {
-                    Log.DownloadComplete(_logger, _torrent.PieceCount, DownloadPath);
-                    foreach (var (_, announcer) in _announcers)
-                        announcer.OnDownloadCompleted();
-                    AnnounceIfDue();
-                }
+                _disk.WritePiece(piece.Index, piece.Data);
                 break;
             case BlockOutcome.PieceCorrupted:
                 Log.PieceCorrupted(_logger, b.PieceIndex);
@@ -350,6 +357,26 @@ public partial class TorrentHandle
         foreach (var (peer, _) in cancels)
             if (_swarm.TryGetState(peer, out var state))
                 FillPeerPipeline(peer, state);
+    }
+
+    // Only now is the piece ours: the peers may ask for it, and it is read back from the disk
+    private void OnPieceWritten(int pieceIndex)
+    {
+        CountPiece(pieceIndex);
+        _swarm.BroadcastHave(pieceIndex);
+        if (!_pieceManager.HasAllPieces)
+            return;
+
+        Log.DownloadComplete(_logger, _torrent.PieceCount, DownloadPath);
+        foreach (var (_, announcer) in _announcers)
+            announcer.OnDownloadCompleted();
+        AnnounceIfDue();
+    }
+
+    private void CountPiece(int pieceIndex)
+    {
+        _pieceManager.OnPieceWritten(pieceIndex);
+        _bytesDownloaded += _pieceManager.GetPiece(pieceIndex).Size;
     }
 
     private void BanLiars(int pieceIndex)
@@ -374,6 +401,12 @@ public partial class TorrentHandle
                 case TickerFailed failed:
                     ExceptionDispatchInfo.Throw(failed.Error);
                     break;
+                case DiskFailed failed:
+                    ExceptionDispatchInfo.Throw(failed.Error);
+                    break;
+                case PieceWritten written:
+                    OnPieceWritten(written.PieceIndex);
+                    break;
                 case Tick:
                     HandleTick();
                     break;
@@ -389,10 +422,11 @@ public partial class TorrentHandle
                     OnAnnounceFailed(failed);
                     break;
                 case PeerEvent peerEvent when _swarm.TryGetState(peerEvent.Peer, out var state):
-                    await HandlePeerEventAsync(peerEvent, state);
+                    HandlePeerEvent(peerEvent, state);
                     break;
                 case PeerEvent peerEvent:
                     Log.InactivePeerEvent(_logger, peerEvent.Peer.Endpoint, peerEvent.GetType().Name);
+                    (peerEvent as BlockRead)?.Block.Dispose();
                     break;
             }
 
@@ -433,7 +467,7 @@ public partial class TorrentHandle
                 $"Availability of piece {i} does not match the bitfields of the active peers.");
     }
 
-    private async Task HandlePeerEventAsync(PeerEvent peerEvent, PeerState state)
+    private void HandlePeerEvent(PeerEvent peerEvent, PeerState state)
     {
         switch (peerEvent)
         {
@@ -485,11 +519,11 @@ public partial class TorrentHandle
                 break;
             case BlockReceived b:
                 state.BytesReceived += b.Length;
-                await HandleBlockReceived(b);
+                HandleBlockReceived(b);
                 FillPeerPipeline(b.Peer, state);
                 break;
             case RequestReceived r:
-                await _uploader.OnRequestAsync(r.Peer, state, r.Request);
+                _uploader.OnRequest(r.Peer, state, r.Request);
                 break;
             case CancelReceived c:
                 _uploader.OnCancel(state, c.Request);
@@ -497,13 +531,19 @@ public partial class TorrentHandle
             case BlockSent s:
                 _bytesUploaded += s.Length;
                 _swarm.OnBlockExchanged(s.Peer);
-                await _uploader.OnBlockSentAsync(s.Peer, state, s.Length);
+                _uploader.OnBlockSent(s.Peer, state, s.Length);
+                break;
+            case BlockRead r:
+                _uploader.OnBlockRead(r.Peer, state, r.Request, r.Block);
                 break;
             case HashesRequested h:
-                await _uploader.OnHashRequestAsync(h.Peer, state, h.Request);
+                _uploader.OnHashRequest(h.Peer, state, h.Request);
+                break;
+            case HashesRead r:
+                _uploader.OnHashesRead(r.Peer, r.Request, r.Hashes);
                 break;
             case HashesSent s:
-                await _uploader.OnMessageSentAsync(s.Peer, state);
+                _uploader.OnMessageSent(s.Peer, state);
                 break;
             case HashesReceived h:
                 if (_pieceManager.OnHashesReceived(h.Peer, h.Request, h.Hashes) is { } piece)
@@ -656,5 +696,8 @@ public partial class TorrentHandle
 
         [LoggerMessage(1028, LogLevel.Debug, "Peer {Endpoint} refuses to give us hashes: we stop asking it.")]
         public static partial void HashesRefused(ILogger logger, IPEndPoint endpoint);
+
+        [LoggerMessage(1029, LogLevel.Error, "The disk failed while we were stopping: the last pieces may be missing.")]
+        public static partial void LastWritesFailed(ILogger logger, Exception exception);
     }
 }

@@ -31,7 +31,9 @@ internal sealed class PeerState(int pieceCount)
     public long BytesSent { get; set; }
     public List<BlockRequest> IncomingRequests { get; } = [];
     public Queue<HashRequest> IncomingHashRequests { get; } = [];
-    // Blocks and hashes we gave to the connection, and that it has not sent yet
+    // Asked to the disk, and still wanted by the peer
+    public HashSet<BlockRequest> BeingRead { get; } = [];
+    // Blocks and hashes, from the moment we ask the disk for them until the peer has them
     public int MessagesInFlight { get; set; }
     // It refused to give us hashes once: we do not ask it again
     public bool RefusesHashes { get; set; }
@@ -413,6 +415,7 @@ internal partial class PeerSwarm
         {
             state.WaitingSince = _timeProvider.GetTimestamp();
             state.IncomingRequests.Clear();
+            state.BeingRead.Clear();
             Log.PeerChoked(_logger, peer.Endpoint);
         }
         else

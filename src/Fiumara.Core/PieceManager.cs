@@ -284,7 +284,6 @@ public class PieceManager
             "The count of the pieces we have does not match their states.");
         for (var i = 0; i < _pieces.Length; i++)
         {
-            Debug.Assert(!_pieces[i].IsComplete(), $"Piece {i} is complete but not written.");
             Debug.Assert(!Has(i) || !_pieces[i].InProgress, $"Piece {i} is written but still holds its buffer.");
             Debug.Assert(_pieces[i].InProgress == _inProgress.Contains(_pieces[i]),
                 $"Piece {i} is in progress but not in the list, or in the list but not in progress.");

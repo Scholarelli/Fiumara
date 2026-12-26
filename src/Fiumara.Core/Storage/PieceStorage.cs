@@ -3,7 +3,7 @@ using Microsoft.Win32.SafeHandles;
 namespace Fiumara.Core.Storage;
 
 // Where verified pieces end up on disk. A piece can cover several files, and only this class knows it.
-// Used only from the event loop.
+// Not thread-safe: the event loop uses it during the check, and from then on only the DiskWorker does.
 internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLength, int maxOpenFiles = 40)
     : IDisposable
 {

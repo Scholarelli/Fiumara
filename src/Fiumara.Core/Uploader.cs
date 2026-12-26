@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Fiumara.Core;
 
-internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage, ILogger<Uploader> logger)
+internal sealed partial class Uploader(PieceManager pieces, DiskWorker disk, ILogger<Uploader> logger)
 {
     public const int MaxBlockLength = 16 * 1024;
     // What we tell the peers. We keep more, because some ask for more all the same: aria2 for up to 256.
@@ -16,7 +16,7 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
     public const int MaxQueuedHashRequests = MaxQueuedRequests;
     public const int MaxMessagesInFlight = 4;
 
-    public async Task OnRequestAsync(PeerConnection peer, PeerState state, BlockRequest request)
+    public void OnRequest(PeerConnection peer, PeerState state, BlockRequest request)
     {
         if (Validate(request) is { } problem)
         {
@@ -37,21 +37,26 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
             return;
         }
 
-        if (state.IncomingRequests.Count >= MaxQueuedRequests || state.IncomingRequests.Contains(request))
+        if (state.IncomingRequests.Count >= MaxQueuedRequests || state.IncomingRequests.Contains(request)
+            || state.BeingRead.Contains(request))
         {
             Log.RequestIgnored(logger, peer.Endpoint, request.PieceIndex, request.Offset);
             return;
         }
 
         state.IncomingRequests.Add(request);
-        await ServeAsync(peer, state);
+        Serve(peer, state);
     }
 
-    public void OnCancel(PeerState state, BlockRequest request) => state.IncomingRequests.Remove(request);
+    public void OnCancel(PeerState state, BlockRequest request)
+    {
+        state.IncomingRequests.Remove(request);
+        state.BeingRead.Remove(request);
+    }
 
     // BEP 52: a peer always gets an answer, and one that we choke can ask too. But the hashes of the blocks are not in
     // memory, and we do not read the disk for a peer that we choke.
-    public async Task OnHashRequestAsync(PeerConnection peer, PeerState state, HashRequest request)
+    public void OnHashRequest(PeerConnection peer, PeerState state, HashRequest request)
     {
         if (state.IncomingHashRequests.Count >= MaxQueuedHashRequests || FindTree(request) is not { } found
             || state.AmChoking && found.Tree.PiecesFor(request).Count > 0)
@@ -62,20 +67,41 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         }
 
         state.IncomingHashRequests.Enqueue(request);
-        await ServeAsync(peer, state);
+        Serve(peer, state);
     }
 
-    public async Task OnBlockSentAsync(PeerConnection peer, PeerState state, int length)
+    // While the disk was reading, the peer may have cancelled the request, or we may have choked it
+    public void OnBlockRead(PeerConnection peer, PeerState state, BlockRequest request, IMemoryOwner<byte> block)
+    {
+        if (!state.BeingRead.Remove(request))
+        {
+            block.Dispose();
+            state.MessagesInFlight--;
+            Serve(peer, state);
+            return;
+        }
+
+        peer.SendPiece(request.PieceIndex, request.Offset, block, request.Length);
+        Log.BlockServed(logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length);
+    }
+
+    public void OnHashesRead(PeerConnection peer, HashRequest request, byte[] hashes)
+    {
+        peer.SendHashes(request, hashes);
+        Log.HashesServed(logger, peer.Endpoint, request.Layer, request.Index, request.Count);
+    }
+
+    public void OnBlockSent(PeerConnection peer, PeerState state, int length)
     {
         state.BytesSent += length;
-        await OnMessageSentAsync(peer, state);
+        OnMessageSent(peer, state);
     }
 
-    public async Task OnMessageSentAsync(PeerConnection peer, PeerState state)
+    public void OnMessageSent(PeerConnection peer, PeerState state)
     {
         Debug.Assert(state.MessagesInFlight > 0, $"Peer {peer.Endpoint} sent a message that was never handed to it.");
         state.MessagesInFlight--;
-        await ServeAsync(peer, state);
+        Serve(peer, state);
     }
 
     // Two files with the same content have the same root, and we may have only one of them
@@ -93,28 +119,14 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         return null;
     }
 
-    private async Task ServeHashesAsync(PeerConnection peer, HashRequest request)
-    {
-        var (tree, firstPiece) = FindTree(request)!.Value;
-        var (first, count) = tree.PiecesFor(request);
-        var leaves = new List<byte>();
-        for (var i = firstPiece + first; i < firstPiece + first + count; i++)
-        {
-            var size = (int)pieces.GetPiece(i).Size;
-            using var piece = MemoryPool<byte>.Shared.Rent(size);
-            await storage.ReadBlockAsync(i, 0, piece.Memory[..size]);
-            leaves.AddRange(HashTree.HashBlocks(piece.Memory.Span[..size]));
-        }
-
-        peer.SendHashes(request, tree.Give(request, [.. leaves]));
-        Log.HashesServed(logger, peer.Endpoint, request.Layer, request.Index, request.Count);
-    }
-
-    private async Task ServeAsync(PeerConnection peer, PeerState state)
+    private void Serve(PeerConnection peer, PeerState state)
     {
         while (state.MessagesInFlight < MaxMessagesInFlight && state.IncomingHashRequests.TryDequeue(out var hashes))
         {
-            await ServeHashesAsync(peer, hashes);
+            var (tree, firstPiece) = FindTree(hashes)!.Value;
+            var (first, count) = tree.PiecesFor(hashes);
+            disk.ReadHashes(peer, hashes, tree,
+                [.. Enumerable.Range(firstPiece + first, count).Select(pieces.GetPiece)]);
             state.MessagesInFlight++;
         }
 
@@ -122,11 +134,9 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         {
             var request = state.IncomingRequests[0];
             state.IncomingRequests.RemoveAt(0);
-            var block = MemoryPool<byte>.Shared.Rent(request.Length);
-            await storage.ReadBlockAsync(request.PieceIndex, request.Offset, block.Memory[..request.Length]);
-            peer.SendPiece(request.PieceIndex, request.Offset, block, request.Length);
+            state.BeingRead.Add(request);
+            disk.ReadBlock(peer, request);
             state.MessagesInFlight++;
-            Log.BlockServed(logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length);
         }
     }
 

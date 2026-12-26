@@ -12,6 +12,10 @@ public record Tick() : EngineEvent;
 internal sealed record StopRequested : EngineEvent;
 internal sealed record TickerFailed(Exception Error) : EngineEvent;
 
+// What the disk has done for us, or the error that stopped it
+internal sealed record PieceWritten(int PieceIndex) : EngineEvent;
+internal sealed record DiskFailed(Exception Error) : EngineEvent;
+
 // A peer connected to us and the handshakes are done: the socket is the torrent's to adopt or to close. A hybrid has
 // two info hashes, and this is the one we agreed on.
 internal sealed record PeerArrived(
@@ -40,3 +44,6 @@ public record HashesRequested(PeerConnection Peer, HashRequest Request) : PeerEv
 public record HashesReceived(PeerConnection Peer, HashRequest Request, byte[] Hashes) : PeerEvent(Peer);
 public record HashesRefused(PeerConnection Peer, HashRequest Request) : PeerEvent(Peer);
 public record HashesSent(PeerConnection Peer) : PeerEvent(Peer);
+// From the disk, for the peer that asked. The event loop sends the block on, or gives it back.
+internal sealed record BlockRead(PeerConnection Peer, BlockRequest Request, IMemoryOwner<byte> Block) : PeerEvent(Peer);
+internal sealed record HashesRead(PeerConnection Peer, HashRequest Request, byte[] Hashes) : PeerEvent(Peer);
