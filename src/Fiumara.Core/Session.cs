@@ -77,7 +77,8 @@ public sealed partial class Session : IAsyncDisposable
             if (_torrents.ContainsKey(added.InfoHash))
                 throw new InvalidOperationException($"Torrent {added.InfoHash} is already in the session.");
             // Whatever the case: on Windows and on most Macs it makes no difference to the file
-            var paths = added.Files.Select(f => f.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var paths = added.Files.Where(f => !f.IsPadding).Select(f => f.FullPath)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (_torrents.Values.Any(t => paths.Overlaps(t.Files.Select(f => f.FullPath))))
                 throw new InvalidOperationException($"Another torrent already writes to {added.DownloadPath}.");
 

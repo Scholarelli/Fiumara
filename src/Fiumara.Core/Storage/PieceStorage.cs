@@ -22,7 +22,9 @@ internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLe
         foreach (var part in _map.Locate(pieceIndex * pieceLength, data.Length))
         {
             // A positional write: no shared file position to Seek, so writes never depend on each other's order
-            await RandomAccess.WriteAsync(OpenToWrite(part.File), data[..part.Length], part.Offset, cancellationToken);
+            if (!files[part.File].IsPadding)
+                await RandomAccess.WriteAsync(OpenToWrite(part.File), data[..part.Length], part.Offset,
+                    cancellationToken);
             data = data[part.Length..];
         }
     }
@@ -39,18 +41,23 @@ internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLe
 
         foreach (var part in _map.Locate(pieceIndex * pieceLength + offset, block.Length))
         {
-            var handle = Open(part.File, FileMode.Open);
-            var read = 0;
-            while (read < part.Length)
+            var target = block[..part.Length];
+            block = block[part.Length..];
+            if (files[part.File].IsPadding)
             {
-                var count = await RandomAccess.ReadAsync(handle, block[read..part.Length], part.Offset + read,
-                    cancellationToken);
-                if (count == 0)
-                    throw new EndOfStreamException($"{files[part.File].FullPath} ends inside piece {pieceIndex}.");
-                read += count;
+                target.Span.Clear();
+                continue;
             }
 
-            block = block[part.Length..];
+            var handle = Open(part.File, FileMode.Open);
+            var read = 0;
+            while (read < target.Length)
+            {
+                var count = await RandomAccess.ReadAsync(handle, target[read..], part.Offset + read, cancellationToken);
+                if (count == 0)
+                    throw new EndOfStreamException($"{files[part.File].FullPath} is shorter than it should be.");
+                read += count;
+            }
         }
     }
 
@@ -58,7 +65,7 @@ internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLe
     public IEnumerable<int> PiecesOnDisk()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var onDisk = files.Select(f => File.Exists(f.FullPath) ? new FileInfo(f.FullPath).Length : 0).ToArray();
+        var onDisk = files.Select(LengthOnDisk).ToArray();
         for (var i = 0; i * pieceLength < _map.TotalLength; i++)
         {
             var size = (int)Math.Min(pieceLength, _map.TotalLength - i * pieceLength);
@@ -67,11 +74,14 @@ internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLe
         }
     }
 
+    private static long LengthOnDisk(StoredFile file) =>
+        file.IsPadding ? file.Length : File.Exists(file.FullPath) ? new FileInfo(file.FullPath).Length : 0;
+
     // No piece has a part in them, so no write would ever create them
     public void CreateEmptyFiles()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        foreach (var file in files.Where(f => f.Length == 0 && !File.Exists(f.FullPath)))
+        foreach (var file in files.Where(f => f.Length == 0 && !f.IsPadding && !File.Exists(f.FullPath)))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file.FullPath)!);
             File.Create(file.FullPath).Dispose();

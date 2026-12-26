@@ -1,11 +1,12 @@
 namespace Fiumara.Core;
 
+using BencodeNET.Objects;
 using BencodeNET.Parsing;
 using BencodeNET.Torrents;
 
 
-// Path is where the file goes inside the folder of the torrent
-public readonly record struct TorrentFile(string Path, long Length);
+// Path is inside the folder of the torrent. Padding (BEP 47) is no real file, only zeros that fill up a piece.
+public readonly record struct TorrentFile(string Path, long Length, bool IsPadding = false);
 
 public readonly record struct TorrentInfo(
     string Name,
@@ -28,7 +29,8 @@ public class TorrentParser
 
     public TorrentInfo? Parse(ReadOnlySpan<byte> data)
     {
-        using var stream = new MemoryStream(data.ToArray());
+        var bytes = data.ToArray();
+        using var stream = new MemoryStream(bytes);
         var result = Parser.Parse<Torrent>(stream);
         if (result == null) return null;
 
@@ -49,12 +51,26 @@ public class TorrentParser
         return new TorrentInfo(
             result.DisplayName,
             announceUris,
-            result.Files?.Select(f => new TorrentFile(f.FullPath, f.FileSize)).ToArray()
-                ?? [new TorrentFile(result.DisplayName, result.TotalSize)],
+            ReadFiles(result, bytes),
             result.TotalSize,
             result.OriginalInfoHashBytes,
             result.PieceSize,
             result.Pieces ?? []
         );
     }
+
+    private static IReadOnlyList<TorrentFile> ReadFiles(Torrent torrent, byte[] bytes)
+    {
+        if (torrent.Files is null)
+            return [new TorrentFile(torrent.DisplayName, torrent.TotalSize)];
+
+        // BencodeNET does not give the attributes: we read them from the raw entries, which are in the same order
+        var entries = Parser.Parse<BDictionary>(bytes).Get<BDictionary>("info").Get<BList>("files");
+        return torrent.Files
+            .Zip(entries.Cast<BDictionary>(), (f, entry) => new TorrentFile(f.FullPath, f.FileSize, IsPadding(entry)))
+            .ToArray();
+    }
+
+    // One letter for each attribute, in any order
+    private static bool IsPadding(BDictionary entry) => entry.Get<BString>("attr")?.ToString().Contains('p') ?? false;
 }

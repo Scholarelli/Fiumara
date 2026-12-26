@@ -1,7 +1,7 @@
 namespace Fiumara.Core.Storage;
 
-// A file of a torrent at its place on disk
-internal readonly record struct StoredFile(string FullPath, long Length)
+// A file of a torrent at its place on disk. Padding has none: it is never written.
+internal readonly record struct StoredFile(string FullPath, long Length, bool IsPadding = false)
 {
     // The path is the file itself when the torrent has only one, and the folder for all of them when it has more
     public static IReadOnlyList<StoredFile> Place(TorrentInfo torrent, string downloadPath)
@@ -17,6 +17,12 @@ internal readonly record struct StoredFile(string FullPath, long Length)
         var files = new List<StoredFile>();
         foreach (var file in torrent.Files)
         {
+            if (file.IsPadding)
+            {
+                files.Add(new StoredFile("", file.Length, IsPadding: true));
+                continue;
+            }
+
             var path = Path.GetFullPath(Path.Combine(folder, file.Path));
             // The names come from a stranger: "../x" would write outside the folder
             if (!path.StartsWith(folder, StringComparison.Ordinal) || Path.EndsInDirectorySeparator(path))
