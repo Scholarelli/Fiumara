@@ -31,8 +31,10 @@ public record FiumaraOptions : ISwarmOptions
     // Connections peers open to us, kept at the same time
     public int MaxInboundPeers { get; init; } = 15;
 
-    // Block requests kept in flight per peer
-    public int MaxPipelineSize { get; init; } = 3;
+    // Block requests kept in flight per peer: as many as it answers in about a second, within these limits. It gets the
+    // minimum until we know its speed, and in the endgame. Above the maximum other clients may ignore them, as we do.
+    public int MinPipelineSize { get; init; } = 3;
+    public int MaxPipelineSize { get; init; } = Uploader.MaxQueuedRequests;
 
     // How long a block request may stay unanswered before the block is handed to another peer
     public TimeSpan RequestTimeout { get; init; } = RequestsRegister.DefaultTimeout;
@@ -74,7 +76,8 @@ public record FiumaraOptions : ISwarmOptions
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxOutboundPeers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxInboundPeers);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPipelineSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinPipelineSize);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxPipelineSize, MinPipelineSize);
         ThrowIfNotPositive(RequestTimeout);
         ThrowIfNotPositive(TickPeriod);
         ThrowIfNotPositive(ConnectTimeout);

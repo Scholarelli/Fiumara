@@ -35,7 +35,7 @@ public enum BlockOutcome
 
 public class Piece
 {
-    private const int BlockSize = 16 * 1024;
+    internal const int BlockSize = 16 * 1024;
 
     public int Index { get; }
     public long Size { get; }

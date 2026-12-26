@@ -141,6 +141,7 @@ public partial class TorrentHandle
 
             // Before the first announce: a peer that finds us through the tracker must find us ready to take its call
             _state = TorrentState.Running;
+            _lastTick = _timeProvider.GetTimestamp();
             _ticker = RunTickerAsync(_stopping.Token);
             await ProcessEventsAsync();
         }
@@ -356,6 +357,8 @@ public partial class TorrentHandle
         }
     }
 
+    private long _lastTick;
+
     private void HandleTick()
     {
         AnnounceIfDue();
@@ -367,8 +370,11 @@ public partial class TorrentHandle
         _swarm.RechokeIfDue(seeding: _pieceManager.HasAllPieces);
         AssertAvailability();
         _pieceManager.AssertPieceStates();
+        var sinceLastTick = _timeProvider.GetElapsedTime(_lastTick);
+        _lastTick = _timeProvider.GetTimestamp();
         foreach (var (peer, state) in _swarm.ActivePeers)
         {
+            state.MeasureSpeed(sinceLastTick);
             EvaluatePeer(peer, state);
             FillPeerPipeline(peer, state);
         }
@@ -463,9 +469,7 @@ public partial class TorrentHandle
         if (state.PeerChoking || state.IsSnubbed)
             return;
 
-        int maxPipelineSize = _options.MaxPipelineSize;
-
-        while (_pieceManager.CountPendingRequests(peer) < maxPipelineSize)
+        while (_pieceManager.CountPendingRequests(peer) < PipelineSize(state))
         {
             if (_pieceManager.ReserveNextBlock(peer, state.Has) is not { } request) break;
 
@@ -473,6 +477,12 @@ public partial class TorrentHandle
             Log.BlockRequested(_logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length);
         }
     }
+
+    // About one second of blocks. Asking for more makes the peer send faster, so this grows until it gives all it can.
+    // In the endgame only the minimum: what we lack is on its way from other peers, and most of it would arrive twice.
+    private int PipelineSize(PeerState state) => _pieceManager.InEndgame
+        ? _options.MinPipelineSize
+        : Math.Clamp((int)state.BlocksPerSecond, _options.MinPipelineSize, _options.MaxPipelineSize);
 
     private static partial class Log
     {
