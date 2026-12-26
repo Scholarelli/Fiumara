@@ -107,6 +107,7 @@ public class Piece
 
     public bool VerifyHash() => InProgress && Matches(Data.Span);
 
+    // Uses only what never changes, so any thread can ask
     public bool Matches(ReadOnlySpan<byte> data)
     {
         if (Tree is null)
@@ -266,20 +267,14 @@ public class PieceManager
         if (HasAllPieces) _spareBuffers.Clear();
     }
 
-    // A piece an earlier run left on disk: ours if its bytes match its hash, missing otherwise. Only at startup, before
-    // any block is requested.
-    public bool TryRestorePiece(int pieceIndex, ReadOnlySpan<byte> data)
+    // A piece an earlier run left on disk, and whose bytes match. Only at startup, before any block is requested.
+    public void Restore(int pieceIndex)
     {
         if (Has(pieceIndex))
             throw new InvalidOperationException($"Piece {pieceIndex} was restored twice.");
 
-        var piece = _pieces[pieceIndex];
-        if (!piece.Matches(data))
-            return false;
-
         _states[pieceIndex] = PieceState.Have;
         _haveCount++;
-        return true;
     }
 
     [Conditional("DEBUG")]
@@ -303,20 +298,47 @@ public class PieceManager
     public Piece? GetNextPieceToDownload(bool[] peerHas, PeerConnection? peer = null)
     {
 
-        // Gotta finish what we started man
-        foreach (var piece in _inProgress)
+        // Gotta finish what we started man. From the newest: the older ones have usually been asked for in full.
+        for (var i = _inProgress.Count - 1; i >= 0; i--)
+        {
+            var piece = _inProgress[i];
             if (peerHas[piece.Index] && CanAsk(piece, peer) && NextFreeBlock(piece) is not null)
                 return piece;
+        }
 
-        var candidatePieces = _pieces.Where(p => !Has(p.Index) && !p.InProgress && peerHas[p.Index]);
+        // The first piece gives us something to trade, and few peers could help us with the rarest
+        return _haveCount == 0 ? PickAny(peerHas) : PickRarest(peerHas);
+    }
 
-        var rarestPiece = candidatePieces
-            .OrderBy(p => _availability[p.Index])
-            .Take(10)
-            .Shuffle()
-            .FirstOrDefault();
+    // On its own because of the lambda: next to the rest, it would be a new object for every block
+    private Piece? PickAny(bool[] peerHas) =>
+        _pieces.Where(p => !p.InProgress && peerHas[p.Index]).Shuffle().FirstOrDefault();
 
-        return rarestPiece;
+    // Among how many of the rarest pieces we choose, so that not every client goes for the same one
+    private const int RarestCandidates = 10;
+
+    // One pass that keeps the ten rarest so far, in order: sorting every piece to use ten of them would be a waste
+    private Piece? PickRarest(bool[] peerHas)
+    {
+        Span<int> rarest = stackalloc int[RarestCandidates];
+        var count = 0;
+        foreach (var piece in _pieces)
+        {
+            if (Has(piece.Index) || piece.InProgress || !peerHas[piece.Index]) continue;
+
+            // Its place is before the first one that more peers have
+            var place = count;
+            while (place > 0 && _availability[piece.Index] < _availability[rarest[place - 1]])
+                place--;
+            if (place == RarestCandidates) continue;
+
+            // Those after it move back by one, and an eleventh falls out
+            if (count < RarestCandidates) count++;
+            rarest[place..(count - 1)].CopyTo(rarest[(place + 1)..]);
+            rarest[place] = piece.Index;
+        }
+
+        return count == 0 ? null : _pieces[rarest[Random.Shared.Next(count)]];
     }
 
     public int CountPendingRequests(PeerConnection peerConnection) =>

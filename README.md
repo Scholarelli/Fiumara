@@ -5,8 +5,8 @@ Give it some time, let it grow.
 
 ## Where it stands
 
-- Downloads torrents with one or many files from the peers an HTTP tracker returns, and from the peers that connect to
-  it.
+- Downloads torrents with one or many files from the peers an HTTP or UDP tracker returns, and from the peers that
+  connect to it.
 - Treats the files of a torrent as one stream of bytes cut into pieces, and only the storage knows which files a piece
   covers. It refuses the torrents with file names that lead outside their folder, keeps at most 40 files of each torrent
   open, and neither asks for the padding between them nor writes it (BEP 47).
@@ -16,8 +16,10 @@ Give it some time, let it grow.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
-- Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
-- Endgame: once every block still missing has been requested, the peers with room for more requests are asked for those
+- Picks partial pieces first, then one of the ten rarest. It keeps as many requests on the way to each peer as the peer
+  answers in about a second, so a fast one is never left waiting and a slow one holds few blocks.
+- The very first piece is any the peer has instead: more peers can help with it, and we need something to trade.
+- Endgame: once every block still missing has been requested, the peers with few requests left are asked for those
   blocks too, the ones asked from the fewest peers first. The first answer cancels the other requests, so one slow peer
   does not hold up the end of a download. In version 2 a wrong block cancels nothing, since we know at once that it is
   wrong.
@@ -32,8 +34,8 @@ Give it some time, let it grow.
 - Finds the peers that send wrong data. The hash of a piece that fails does not say whose block was wrong, so the
   piece is then asked from one peer at a time: a peer that sent all of a failed piece is a liar, and so is one whose
   block differs from the piece once it passes. A liar is banned, even if it has left in the meantime.
-- Resumes after a restart: at startup it hash-checks the pieces an earlier run left on disk and keeps those that
-  match, so a complete download makes it a seeder from the start.
+- Resumes after a restart: at startup it hash-checks the pieces an earlier run left on disk, four at a time, and keeps
+  those that match, so a complete download makes it a seeder from the start.
 - Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed` as
   soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what it
   uploaded and verified during this run, and what is left. When a tracker fails or refuses it, the next one in the
@@ -56,6 +58,7 @@ Give it some time, let it grow.
   giving a regular slot to a peer that snubs it, and making a peer it never unchoked three times as likely to get the
   optimistic one), and serves their requests by reading the blocks back from disk. Once it has everything nobody gives
   it anything, so the interested peers take turns of 30 seconds instead, in the order they started waiting.
+- Gives a free slot to an interested peer at once, without waiting for the next rechoke.
 - Keeps seeding once the download is complete, until the host stops it (Ctrl+C in the CLI) or an error does, such as
   a file that can no longer be read: either way peers, ticker and file are closed in order, and `Completion` ends
   with the reason.
@@ -79,7 +82,7 @@ Give it some time, let it grow.
 - [x] **Interest.** Be interested in a peer when it has a piece we lack, not when the picker has a free block for it.
 - [x] **Choking once we have everything.** The interested peers take turns, and newcomers are favoured for the
   optimistic slot.
-- [ ] **Choking, the finer points.** Unchoke at once a peer that becomes interested while a slot is free.
+- [x] **Choking, the finer points.** Unchoke at once a peer that becomes interested while a slot is free.
 - [x] **Missing timeouts.** TCP connect, sending keep-alives, dropping silent peers, peers that choke us forever.
 - [x] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
   send the `started`/`completed`/`stopped` events.
@@ -120,5 +123,5 @@ Give it some time, let it grow.
 - [ ] Magnet links and metadata exchange (BEP 9, BEP 10). In version 2 the hashes of the pieces must be asked too: a
   magnet link does not lead to them.
 - [ ] DHT (BEP 5) and peer exchange (BEP 11).
-- [ ] UDP trackers (BEP 15).
+- [x] UDP trackers (BEP 15), over IPv4.
 - [ ] NAT traversal (UPnP, NAT-PMP), so that peers outside the local network can reach the listener.

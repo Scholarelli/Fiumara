@@ -21,6 +21,12 @@ internal sealed class PeerState(int pieceCount)
     public long WaitingSince { get; set; }
     public long BytesReceived { get; set; }
     public long BytesReceivedAtRechoke { get; set; }
+
+    // How fast the peer sends us blocks, measured at every tick
+    public double BlocksPerSecond { get; private set; }
+    private long _bytesReceivedAtMeasure;
+    private TimeSpan _sinceMeasure;
+
     public long BytesSent { get; set; }
     public List<BlockRequest> IncomingRequests { get; } = [];
     public Queue<HashRequest> IncomingHashRequests { get; } = [];
@@ -39,6 +45,18 @@ internal sealed class PeerState(int pieceCount)
 
     // Who opened the connection: it cannot be told afterwards, and each direction has its own limit
     public bool IsInbound { get; init; }
+
+    public void MeasureSpeed(TimeSpan sinceLastTick)
+    {
+        _sinceMeasure += sinceLastTick;
+        // Two ticks can come together after a busy moment: too short a time to measure anything
+        if (_sinceMeasure < TimeSpan.FromMilliseconds(20)) return;
+
+        var latest = (BytesReceived - _bytesReceivedAtMeasure) / _sinceMeasure.TotalSeconds / Piece.BlockSize;
+        // Halfway between the old value and the new one, because blocks arrive in bursts
+        BlocksPerSecond = (BlocksPerSecond + latest) / 2;
+        (_bytesReceivedAtMeasure, _sinceMeasure) = (BytesReceived, TimeSpan.Zero);
+    }
 }
 
 internal sealed record ActivePeer(PeerConnection Connection, PeerState State);
@@ -319,8 +337,22 @@ internal partial class PeerSwarm
             return;
 
         state.PeerInterested = interested;
-        if (interested)
-            state.WaitingSince = _timeProvider.GetTimestamp();
+        if (!interested)
+            return;
+
+        state.WaitingSince = _timeProvider.GetTimestamp();
+        FillFreeSlots();
+    }
+
+    // Between two rechokes, without choking anybody: the next one still decides who keeps the slot
+    private void FillFreeSlots()
+    {
+        var free = _options.UnchokeSlots - _activePeers.Values.Count(state => !state.AmChoking);
+        var waiting = _activePeers
+            .Where(peer => peer.Value is { PeerInterested: true, AmChoking: true, IsSnubbed: false })
+            .OrderBy(peer => peer.Value.WaitingSince);
+        foreach (var (peer, state) in waiting.Take(free))
+            SetChoking(peer, state, choking: false);
     }
 
     public void RechokeIfDue(bool seeding)

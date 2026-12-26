@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.ExceptionServices;
@@ -88,23 +89,39 @@ public partial class TorrentHandle
         _eventLoop = Task.Run(RunEventLoopAsync);
     }
 
+    // Enough to keep up with a fast disk. Each one holds a piece in memory.
+    private const int CheckWorkers = 4;
+
     // What an earlier run left on disk counts as ours once its hash matches: we neither download it again nor report it
     // as left
     private async Task RestorePiecesAsync(CancellationToken stopping)
     {
-        byte[]? buffer = null;
-        var restored = 0;
-        foreach (var i in _storage.PiecesOnDisk())
-        {
-            buffer ??= new byte[Math.Min(_torrent.PieceLength, _torrent.TotalSize)];
-            var size = (int)_pieceManager.GetPiece(i).Size;
-            await _storage.ReadBlockAsync(i, 0, buffer.AsMemory(0, size), stopping);
-            if (_pieceManager.TryRestorePiece(i, buffer.AsSpan(0, size)))
-                restored++;
-        }
+        var onDisk = _storage.PiecesOnDisk().ToArray();
+        var intact = new bool[_torrent.PieceCount];
 
-        if (buffer is not null)
-            Log.PiecesRestored(_logger, restored, _torrent.PieceCount, DownloadPath);
+        // The workers only read and hash: what we have changes below, from the loop as always
+        var workers = new ParallelOptions { MaxDegreeOfParallelism = CheckWorkers, CancellationToken = stopping };
+        using var reading = new SemaphoreSlim(1);
+        await Parallel.ForEachAsync(onDisk, workers, async (i, cancellation) =>
+        {
+            var piece = _pieceManager.GetPiece(i);
+            using var buffer = MemoryPool<byte>.Shared.Rent((int)piece.Size);
+            var data = buffer.Memory[..(int)piece.Size];
+
+            // One read at a time, because the storage is not made for more
+            await reading.WaitAsync(cancellation);
+            try { await _storage.ReadBlockAsync(i, 0, data, cancellation); }
+            finally { reading.Release(); }
+
+            intact[i] = piece.Matches(data.Span);
+        });
+
+        foreach (var i in onDisk)
+            if (intact[i])
+                _pieceManager.Restore(i);
+
+        if (onDisk.Length > 0)
+            Log.PiecesRestored(_logger, intact.Count(found => found), _torrent.PieceCount, DownloadPath);
     }
 
     internal async Task StopAsync()
@@ -145,6 +162,7 @@ public partial class TorrentHandle
 
             // Before the first announce: a peer that finds us through the tracker must find us ready to take its call
             _state = TorrentState.Running;
+            _lastTick = _timeProvider.GetTimestamp();
             _ticker = RunTickerAsync(_stopping.Token);
             await ProcessEventsAsync();
         }
@@ -381,6 +399,8 @@ public partial class TorrentHandle
         }
     }
 
+    private long _lastTick;
+
     private void HandleTick()
     {
         AnnounceIfDue();
@@ -392,8 +412,11 @@ public partial class TorrentHandle
         _swarm.RechokeIfDue(seeding: _pieceManager.HasAllPieces);
         AssertAvailability();
         _pieceManager.AssertPieceStates();
+        var sinceLastTick = _timeProvider.GetElapsedTime(_lastTick);
+        _lastTick = _timeProvider.GetTimestamp();
         foreach (var (peer, state) in _swarm.ActivePeers)
         {
+            state.MeasureSpeed(sinceLastTick);
             EvaluatePeer(peer, state);
             FillPeerPipeline(peer, state);
         }
@@ -506,9 +529,7 @@ public partial class TorrentHandle
         if (state.PeerChoking || state.IsSnubbed)
             return;
 
-        int maxPipelineSize = _options.MaxPipelineSize;
-
-        while (_pieceManager.CountPendingRequests(peer) < maxPipelineSize)
+        while (_pieceManager.CountPendingRequests(peer) < PipelineSize(state))
         {
             if (_pieceManager.ReserveNextBlock(peer, state.Has) is not { } request) break;
 
@@ -519,6 +540,12 @@ public partial class TorrentHandle
                 peer.RequestHashes(hashes);
         }
     }
+
+    // About one second of blocks. Asking for more makes the peer send faster, so this grows until it gives all it can.
+    // In the endgame only the minimum: what we lack is on its way from other peers, and most of it would arrive twice.
+    private int PipelineSize(PeerState state) => _pieceManager.InEndgame
+        ? _options.MinPipelineSize
+        : Math.Clamp((int)state.BlocksPerSecond, _options.MinPipelineSize, _options.MaxPipelineSize);
 
     private static partial class Log
     {

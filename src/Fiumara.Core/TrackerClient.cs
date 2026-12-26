@@ -2,6 +2,7 @@ using System.Net;
 using System.Web;
 using BencodeNET.Objects;
 using BencodeNET.Parsing;
+using Fiumara.Core.Protocol;
 
 namespace Fiumara.Core;
 
@@ -28,11 +29,15 @@ public class TrackerClient(string PeerId)
     // A tracker that does not answer within this time has failed the announce
     private readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(30) };
     private readonly string _peerid = PeerId;
+    private readonly UdpTrackerClient _udp = new(PeerId);
 
     // Throws when the tracker cannot be reached, refuses the announce or answers something we cannot read
     public async Task<AnnounceResponse> AnnounceAsync(AnnounceRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (request.Tracker.Scheme == "udp")
+            return await _udp.AnnounceAsync(request, cancellationToken);
+
         return ParseResponse(await GetTrackerResponseAsync(request, cancellationToken));
     }
 
@@ -77,21 +82,6 @@ public class TrackerClient(string PeerId)
         var peersBString = dict.TryGetValue("peers", out var peersValue) && peersValue is BString peers
             ? peers.Value
             : ReadOnlyMemory<byte>.Empty;
-        if (peersBString.Length % 6 != 0)
-            throw new InvalidDataException($"The tracker's peer list is {peersBString.Length} bytes, not a multiple of 6.");
-
-        var endpoints = new List<IPEndPoint>();
-
-        for(int i = 0; i < peersBString.Length; i += 6)
-        {
-            var ipBytes = peersBString.Span.Slice(i, 4);
-            var portBytes = peersBString.Span.Slice(i + 4, 2);
-
-            var ipAddress = new IPAddress(ipBytes);
-            var port = (portBytes[0] << 8) | portBytes[1];
-
-            endpoints.Add(new IPEndPoint(ipAddress, port));
-        }
-        return new AnnounceResponse(endpoints, TimeSpan.FromSeconds(interval.Value));
+        return new AnnounceResponse(CompactPeers.Decode(peersBString.Span), TimeSpan.FromSeconds(interval.Value));
     }
 }
