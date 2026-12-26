@@ -9,7 +9,10 @@ Give it some time, let it grow.
   it.
 - Treats the files of a torrent as one stream of bytes cut into pieces, and only the storage knows which files a piece
   covers. It refuses the torrents with file names that lead outside their folder, keeps at most 40 files of each torrent
-  open, and never writes the padding between them (BEP 47).
+  open, and neither asks for the padding between them nor writes it (BEP 47).
+- Reads torrents of version 1, of version 2 (BEP 52) and hybrids, which have both. A hybrid has two info hashes: both
+  are announced, and each connection speaks the best version that the two sides know. When its two versions do not
+  describe the same files, version 1 goes on alone.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
@@ -17,7 +20,11 @@ Give it some time, let it grow.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
-- Verifies every piece with SHA-1 and knows which pieces it has (verified and written to disk).
+- Verifies every piece and knows which pieces it has (verified and written to disk): with its SHA-1 in version 1, with
+  the hash tree of its file in version 2, and with both in a hybrid.
+- Checks each block on its own in version 2. It asks a peer for the hashes of the blocks, and the tree tells whether
+  they are right, so a wrong block is refused as soon as it arrives. Without them it checks the whole piece at the end.
+  It gives the same hashes to the peers that ask.
 - Finds the peers that send wrong data. The hash of a piece that fails does not say whose block was wrong, so the
   piece is then asked from one peer at a time: a peer that sent all of a failed piece is a liar, and so is one whose
   block differs from the piece once it passes. A liar is banned, even if it has left in the meantime.
@@ -96,17 +103,18 @@ Give it some time, let it grow.
 - [ ] **Progress for UIs**: an immutable snapshot with verified bytes and transfer rates.
 - [x] **Multi-file torrents.** The peers, the picker and the hashes did not change: to them, the files are one stream of
   bytes.
-- [ ] **Asking nobody for the padding.** We know it is all zeros, but we still download it. With many small files it can
-  be most of the traffic.
+- [x] **Asking nobody for the padding.** We know it is all zeros. With many small files it was most of the traffic.
 - [ ] **Disk cache** to avoid reading the same piece from disk for multiple peers.
 - [x] **Optimization** to reduce allocations: a download now allocates about a hundredth of what it used to.
 - [ ] **Web UI.**
 
 ### Maybe: protocol extensions
 
+- [x] Version 2 (BEP 52): SHA-256, a hash tree for each file, and hybrid torrents.
 - [ ] Endgame mode.
 - [ ] Fast extension (BEP 6).
-- [ ] Magnet links and metadata exchange (BEP 9, BEP 10).
+- [ ] Magnet links and metadata exchange (BEP 9, BEP 10). In version 2 the hashes of the pieces must be asked too: a
+  magnet link does not lead to them.
 - [ ] DHT (BEP 5) and peer exchange (BEP 11).
 - [ ] UDP trackers (BEP 15).
 - [ ] NAT traversal (UPnP, NAT-PMP), so that peers outside the local network can reach the listener.
