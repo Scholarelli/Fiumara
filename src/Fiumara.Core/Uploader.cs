@@ -23,6 +23,12 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
             return;
         }
 
+        if (!pieces.Has(request.PieceIndex))
+        {
+            Log.RequestForMissingPiece(logger, peer.Endpoint, request.PieceIndex);
+            return;
+        }
+
         if (state.AmChoking)
         {
             Log.RequestWhileChoked(logger, peer.Endpoint, request.PieceIndex, request.Offset);
@@ -126,8 +132,6 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
     {
         if (request.PieceIndex < 0 || request.PieceIndex >= pieces.PieceCount)
             return "there is no such piece";
-        if (!pieces.Has(request.PieceIndex))
-            return "we do not have that piece";
         if (request.Length <= 0 || request.Length > MaxBlockLength)
             return $"a block is 1 to {MaxBlockLength} bytes";
         // We never ask for the padding, but other clients do
@@ -162,5 +166,9 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         [LoggerMessage(4006, LogLevel.Debug,
             "Refusing the {Count} hashes from {Index} of layer {Layer} that peer {Endpoint} asked for.")]
         public static partial void HashesRefused(ILogger logger, IPEndPoint endpoint, int layer, int index, int count);
+
+        [LoggerMessage(4007, LogLevel.Debug,
+            "Ignoring the request of peer {Endpoint} for piece {PieceIndex}: we do not have it.")]
+        public static partial void RequestForMissingPiece(ILogger logger, IPEndPoint endpoint, int pieceIndex);
     }
 }

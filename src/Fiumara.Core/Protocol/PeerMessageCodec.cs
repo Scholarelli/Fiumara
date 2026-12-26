@@ -31,6 +31,7 @@ internal static class PeerMessageCodec
     private const byte RequestId = 6;
     private const byte PieceId = 7;
     private const byte CancelId = 8;
+    private const byte ExtendedId = 20;
     private const byte HashRequestId = 21;
     private const byte HashesId = 22;
     private const byte HashRejectId = 23;
@@ -63,6 +64,7 @@ internal static class PeerMessageCodec
                 Frame(output, PieceId, [m.PieceIndex, m.Offset], m.Block.Memory.Span[..m.Length]);
                 break;
             case PeerMessage.Cancel m: Frame(output, CancelId, [m.PieceIndex, m.Offset, m.Length]); break;
+            case PeerMessage.Extended m: Frame(output, ExtendedId, [], [m.Id, .. m.Payload]); break;
             case PeerMessage.HashesWanted m: Frame(output, HashRequestId, [], Pack(m.Wanted)); break;
             case PeerMessage.Hashes m: Frame(output, HashesId, [], [.. Pack(m.Wanted), .. m.Values]); break;
             case PeerMessage.HashesRefused m: Frame(output, HashRejectId, [], Pack(m.Wanted)); break;
@@ -96,6 +98,12 @@ internal static class PeerMessageCodec
         if (id == PieceId && payload.Length < 8)
         {
             error = $"Piece message has a {payload.Length}-byte payload, expected at least 8.";
+            return false;
+        }
+
+        if (id == ExtendedId && payload.IsEmpty)
+        {
+            error = "Extended message without an id of its own.";
             return false;
         }
 
@@ -133,6 +141,7 @@ internal static class PeerMessageCodec
             PieceId => new PeerMessage.Piece(ReadField(payload, 0), ReadField(payload, 1), Rent(payload[8..]),
                 payload.Length - 8),
             CancelId => new PeerMessage.Cancel(ReadField(payload, 0), ReadField(payload, 1), ReadField(payload, 2)),
+            ExtendedId => new PeerMessage.Extended(payload[0], payload[1..].ToArray()),
             HashRequestId => new PeerMessage.HashesWanted(Unpack(payload)),
             HashesId => new PeerMessage.Hashes(Unpack(payload), payload[HashRequestLength..].ToArray()),
             HashRejectId => new PeerMessage.HashesRefused(Unpack(payload)),
@@ -193,6 +202,9 @@ internal static class PeerMessageCodec
 
         return bits;
     }
+
+    // BEP 10: the peer understands the extended messages
+    internal const ulong KnowsExtensions = 1 << 20;
 
     // BEP 52: a peer that calls with the info hash of version 1 says here that it knows version 2 too
     internal const ulong KnowsVersion2 = 0x10;

@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using Fiumara.Core.Events;
+using Fiumara.Core.Protocol;
 using Microsoft.Extensions.Logging;
 
 namespace Fiumara.Core;
@@ -56,6 +57,27 @@ internal sealed class PeerState(int pieceCount)
         // Halfway between the old value and the new one, because blocks arrive in bursts
         BlocksPerSecond = (BlocksPerSecond + latest) / 2;
         (_bytesReceivedAtMeasure, _sinceMeasure) = (BytesReceived, TimeSpan.Zero);
+    }
+
+    // What the peer told us in its extended handshakes
+    private const int MaxExtensions = 100;
+    private readonly Dictionary<string, byte> _extensions = [];
+    public IReadOnlyDictionary<string, byte> Extensions => _extensions;
+    public string? Client { get; private set; }
+    public int MaxRequests { get; private set; } = int.MaxValue;
+
+    // A peer may send more than one, each with only what changed
+    public void Update(ExtendedHandshake handshake)
+    {
+        foreach (var (name, id) in handshake.Extensions)
+            if (id == 0)
+                _extensions.Remove(name);
+            else if (_extensions.Count < MaxExtensions || _extensions.ContainsKey(name))
+                _extensions[name] = id;
+
+        Client = handshake.Client ?? Client;
+        // At least one, or we would never ask it for anything
+        MaxRequests = Math.Max(1, handshake.MaxRequests ?? MaxRequests);
     }
 }
 
@@ -143,7 +165,8 @@ internal partial class PeerSwarm
 
     // A peer that connected to us, past the handshakes. Past our limit it is refused; otherwise it joins the swarm like
     // the peers we call, and like them it is admitted or refused on its peer id once its PeerConnected comes back
-    public void AcceptInbound(TcpClient client, IPEndPoint endpoint, byte[] remotePeerId, byte[] infoHash)
+    public void AcceptInbound(
+        TcpClient client, IPEndPoint endpoint, byte[] remotePeerId, byte[] infoHash, bool knowsExtensions)
     {
         if (_peerList.RefusesCallsFrom(endpoint.Address))
         {
@@ -161,7 +184,7 @@ internal partial class PeerSwarm
 
         var peer = CreateConnection(endpoint, infoHash);
         _activePeers.Add(peer, new PeerState(_pieceCount) { IsInbound = true });
-        peer.StartInbound(client, remotePeerId);
+        peer.StartInbound(client, remotePeerId, knowsExtensions);
     }
 
     private async Task SafeConnectAsync(PeerConnection peer, IPEndPoint endpoint)
@@ -270,9 +293,6 @@ internal partial class PeerSwarm
     public void OnPeerDisconnected(PeerConnection peer)
     {
         peer.Dispose();
-        // Whichever way it came, a peer that misbehaved comes back neither way
-        if (peer.DisconnectReason == DisconnectReason.Misbehaved)
-            BanAddressOf(peer);
         // Only the peers we called are in the list: one that called us did so from a port of its own, and the one it
         // listens on is not known
         if (TryGetState(peer, out var state) && !state.IsInbound)
@@ -285,14 +305,9 @@ internal partial class PeerSwarm
     // the ban is what keeps it away.
     public void Ban(PeerConnection peer)
     {
-        BanAddressOf(peer);
-        peer.Disconnect(DisconnectReason.Misbehaved);
-    }
-
-    private void BanAddressOf(PeerConnection peer)
-    {
         if (_peerList.Ban(peer.Endpoint))
             Log.PeerBanned(_logger, peer.Endpoint, peer.Endpoint.Address);
+        peer.Disconnect(DisconnectReason.SentWrongData);
     }
 
     // The reason is read here, not carried by the PeerDisconnected event: a peer may close the connection right after

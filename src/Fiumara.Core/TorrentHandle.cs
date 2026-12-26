@@ -378,7 +378,9 @@ public partial class TorrentHandle
                     HandleTick();
                     break;
                 case PeerArrived arrived:
-                    _swarm.AcceptInbound(arrived.Client, arrived.Endpoint, arrived.RemotePeerId, arrived.InfoHash);
+                    _swarm.AcceptInbound(
+                        arrived.Client, arrived.Endpoint, arrived.RemotePeerId, arrived.InfoHash,
+                        arrived.KnowsExtensions);
                     break;
                 case TrackerAnswered answered:
                     OnTrackerAnswered(answered);
@@ -443,6 +445,13 @@ public partial class TorrentHandle
                 }
 
                 c.Peer.SendBitfield(_pieceManager.GetBitfield());
+                if (c.Peer.KnowsExtensions)
+                    c.Peer.SendExtendedHandshake(DescribeOurselves(state));
+                break;
+            case ExtendedHandshakeReceived h:
+                state.Update(h.Handshake);
+                Log.PeerIntroduced(_logger, h.Peer.Endpoint, state.Client ?? "unknown",
+                    string.Join(", ", state.Extensions.Keys));
                 break;
             case ChokeStateChanged c:
                 state.PeerChoking = c.IsChoked;
@@ -521,6 +530,14 @@ public partial class TorrentHandle
         }
     }
 
+    private ExtendedHandshake DescribeOurselves(PeerState state) => new()
+    {
+        Client = Session.ClientName,
+        MaxRequests = Uploader.MaxQueuedRequests,
+        // A peer that called us knows the port already
+        ListenPort = state.IsInbound ? null : _listenPort
+    };
+
     private void EvaluatePeer(PeerConnection peer, PeerState state) =>
         _swarm.SetInterest(peer, _pieceManager.IsMissingAnyOf(state.Has));
 
@@ -543,9 +560,10 @@ public partial class TorrentHandle
 
     // About one second of blocks. Asking for more makes the peer send faster, so this grows until it gives all it can.
     // In the endgame only the minimum: what we lack is on its way from other peers, and most of it would arrive twice.
-    private int PipelineSize(PeerState state) => _pieceManager.InEndgame
+    // Never more than the peer keeps in line.
+    private int PipelineSize(PeerState state) => Math.Min(state.MaxRequests, _pieceManager.InEndgame
         ? _options.MinPipelineSize
-        : Math.Clamp((int)state.BlocksPerSecond, _options.MinPipelineSize, _options.MaxPipelineSize);
+        : Math.Clamp((int)state.BlocksPerSecond, _options.MinPipelineSize, _options.MaxPipelineSize));
 
     private static partial class Log
     {
@@ -633,7 +651,10 @@ public partial class TorrentHandle
         [LoggerMessage(1026, LogLevel.Trace, "Peer {Endpoint} gave us the hashes of the blocks of piece {PieceIndex}.")]
         public static partial void HashesReceived(ILogger logger, IPEndPoint endpoint, int pieceIndex);
 
-        [LoggerMessage(1027, LogLevel.Debug, "Peer {Endpoint} refuses to give us hashes: we stop asking it.")]
+        [LoggerMessage(1027, LogLevel.Debug, "Peer {Endpoint} runs {Client}, with these extensions: [{Extensions}].")]
+        public static partial void PeerIntroduced(ILogger logger, IPEndPoint endpoint, string client, string extensions);
+
+        [LoggerMessage(1028, LogLevel.Debug, "Peer {Endpoint} refuses to give us hashes: we stop asking it.")]
         public static partial void HashesRefused(ILogger logger, IPEndPoint endpoint);
     }
 }

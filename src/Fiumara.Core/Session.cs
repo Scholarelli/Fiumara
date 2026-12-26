@@ -28,6 +28,9 @@ public sealed partial class Session : IAsyncDisposable
         _timeProvider = timeProvider;
     }
 
+    // What we call ourselves in the extended handshake
+    internal const string ClientName = "Fiumara 0.0.1";
+
     internal string PeerId { get; } = $"-FMR0001-{Random.Shared.Next(1000000000):D11}";
 
     // Null if it cant be bound

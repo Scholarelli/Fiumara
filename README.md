@@ -26,6 +26,9 @@ Give it some time, let it grow.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
+- Speaks the extension protocol (BEP 10): tells the peers that know it our name, our port and how many requests we keep in
+  line, and never has more requests waiting at a peer than the peer says it keeps. It offers no extension yet. What a
+  peer sends is checked before it is parsed, because a few KB of nested lists could end the whole process.
 - Verifies every piece and knows which pieces it has (verified and written to disk): with its SHA-1 in version 1, with
   the hash tree of its file in version 2, and with both in a hybrid.
 - Checks each block on its own in version 2. It asks a peer for the hashes of the blocks, and the tree tells whether
@@ -44,7 +47,8 @@ Give it some time, let it grow.
 - Remembers why each peer it called has left, and calls it again accordingly: after a minute when the connection
   dropped or went silent, after ten when it snubbed us or no block went either way, after one and then two minutes
   when it could not be reached (giving up after three failures in a row, until the tracker lists it again), and never
-  when it was ourselves or had a peer id we were already connected to. A peer that misbehaved is banned: we never call
+  when it was ourselves or had a peer id we were already connected to. A peer that broke the protocol is called again
+  after ten minutes too: it may be a bug, or a habit we do not know. Only wrong data gets a peer banned: we never call
   it again, and refuse the calls from its address, since a caller comes from a new port each time.
 - Puts a limit on every wait: 15 seconds for a peer to answer our call and 5 for its handshake, 2 minutes for a peer
   to send anything at all (we send a keep-alive after one minute without writing), and 10 minutes for a block to go
@@ -120,8 +124,10 @@ Give it some time, let it grow.
 - [x] Version 2 (BEP 52): SHA-256, a hash tree for each file, and hybrid torrents.
 - [x] Endgame mode.
 - [ ] Fast extension (BEP 6).
-- [ ] Magnet links and metadata exchange (BEP 9, BEP 10). In version 2 the hashes of the pieces must be asked too: a
-  magnet link does not lead to them.
-- [ ] DHT (BEP 5) and peer exchange (BEP 11).
+- [x] Extension protocol (BEP 10), which the next two need.
+- [ ] Magnet links and metadata exchange (BEP 9). In version 2 the hashes of the pieces must be asked too: a magnet link
+  does not lead to them.
+- [ ] Peer exchange (BEP 11).
+- [ ] DHT (BEP 5).
 - [x] UDP trackers (BEP 15), over IPv4.
 - [ ] NAT traversal (UPnP, NAT-PMP), so that peers outside the local network can reach the listener.

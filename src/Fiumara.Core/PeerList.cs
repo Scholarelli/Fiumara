@@ -11,6 +11,7 @@ internal sealed class PeerList(TimeProvider timeProvider)
     public static readonly TimeSpan LostPause = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan SnubbingPause = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan IdlePause = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan MisbehavedPause = TimeSpan.FromMinutes(10);
 
     // A peer we could not reach waits longer after each failure, and the last one makes us stop calling it
     public static readonly TimeSpan UnreachablePause = TimeSpan.FromMinutes(1);
@@ -18,7 +19,7 @@ internal sealed class PeerList(TimeProvider timeProvider)
 
     private readonly OrderedDictionary<IPEndPoint, Candidate> _candidates = [];
 
-    // Peers that misbehaved. The endpoint we call is where one peer listens, so we stop calling just that one. A peer
+    // Peers that sent wrong data. The endpoint we call is where one peer listens, so we stop calling just that one. A peer
     // that calls us comes from a port of its own each time, so its address is all that tells it apart: we refuse every
     // call from there, those of the peers sharing it behind a NAT included.
     private readonly HashSet<IPEndPoint> _bannedEndpoints = [];
@@ -90,8 +91,9 @@ internal sealed class PeerList(TimeProvider timeProvider)
         DisconnectReason.Idle => IdlePause,
         DisconnectReason.Unreachable when connectFailures < MaxConnectFailures => UnreachablePause * connectFailures,
         DisconnectReason.Unreachable => null,
-        // Calling again would only find the same peer: the one that misbehaved, ourselves, or a peer we already have
-        DisconnectReason.Misbehaved or DisconnectReason.Self or DisconnectReason.DuplicatePeerId => null,
+        DisconnectReason.Misbehaved => MisbehavedPause,
+        // Calling again would only find the same peer: the one that lied, ourselves, or a peer we already have
+        DisconnectReason.SentWrongData or DisconnectReason.Self or DisconnectReason.DuplicatePeerId => null,
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "Unknown disconnect reason.")
     };
 

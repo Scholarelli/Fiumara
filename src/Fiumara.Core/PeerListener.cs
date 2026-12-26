@@ -80,12 +80,15 @@ internal sealed partial class PeerListener(
                 return;
             }
 
-            await stream.WriteAsync(PeerMessageCodec.EncodeHandshake(found.InfoHash, peerId), timeout.Token);
+            await stream.WriteAsync(
+                PeerMessageCodec.EncodeHandshake(found.InfoHash, peerId, PeerMessageCodec.KnowsExtensions),
+                timeout.Token);
             var remotePeerId = new byte[PeerMessageCodec.PeerIdLength];
             await stream.ReadExactlyAsync(remotePeerId, timeout.Token);
 
+            var knowsExtensions = (PeerMessageCodec.ReservedBits(header) & PeerMessageCodec.KnowsExtensions) != 0;
             // From here on the socket belongs to the torrent, unless the torrent has stopped in the meantime
-            if (!found.Torrent.TryWrite(new PeerArrived(client, remote, remotePeerId, found.InfoHash)))
+            if (!found.Torrent.TryWrite(new PeerArrived(client, remote, remotePeerId, found.InfoHash, knowsExtensions)))
                 client.Dispose();
         }
         catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
