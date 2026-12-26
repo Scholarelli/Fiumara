@@ -255,15 +255,34 @@ public class PieceManager
                 return piece;
         }
 
-        var candidatePieces = _pieces.Where(p => !Has(p.Index) && !p.InProgress && peerHas[p.Index]);
+        return PickRarest(peerHas);
+    }
 
-        var rarestPiece = candidatePieces
-            .OrderBy(p => _availability[p.Index])
-            .Take(10)
-            .Shuffle()
-            .FirstOrDefault();
+    // Among how many of the rarest pieces we choose, so that not every client goes for the same one
+    private const int RarestCandidates = 10;
 
-        return rarestPiece;
+    // One pass that keeps the ten rarest so far, in order: sorting every piece to use ten of them would be a waste
+    private Piece? PickRarest(bool[] peerHas)
+    {
+        Span<int> rarest = stackalloc int[RarestCandidates];
+        var count = 0;
+        foreach (var piece in _pieces)
+        {
+            if (Has(piece.Index) || piece.InProgress || !peerHas[piece.Index]) continue;
+
+            // Its place is before the first one that more peers have
+            var place = count;
+            while (place > 0 && _availability[piece.Index] < _availability[rarest[place - 1]])
+                place--;
+            if (place == RarestCandidates) continue;
+
+            // Those after it move back by one, and an eleventh falls out
+            if (count < RarestCandidates) count++;
+            rarest[place..(count - 1)].CopyTo(rarest[(place + 1)..]);
+            rarest[place] = piece.Index;
+        }
+
+        return count == 0 ? null : _pieces[rarest[Random.Shared.Next(count)]];
     }
 
     public int CountPendingRequests(PeerConnection peerConnection) =>
