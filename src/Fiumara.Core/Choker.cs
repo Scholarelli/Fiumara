@@ -16,17 +16,23 @@ internal static class Choker
     // to upload yet, so the optimistic slot is its only way in.
     public const int NewcomerWeight = 3;
 
-    // The peers of every torrent compete together. The regular slots go to those that gave us the most, and what they
-    // leave over goes to the others in turns: on a torrent we seed nobody can give us anything.
+    // The peers of every torrent compete together. The regular slots go to those that gave us the most, except one kept
+    // for the torrents we seed, where nobody can give us anything. What is left goes to the others in turns.
     public static ChokeDecision Decide(IReadOnlyList<ChokeCandidate> candidates, int slots,
         PeerConnection? optimistic, bool rotateOptimistic, Random random, TimeSpan turn)
     {
         var interested = candidates.Where(c => c.Interested).ToList();
         var willing = interested.Where(c => !c.Snubbing).ToList();
         var givers = willing.Where(c => c.Downloading && c.BytesReceived > 0).OrderByDescending(c => c.BytesReceived);
-        var regular = givers.Concat(InLine(willing, optimistic, turn))
+        var line = InLine(willing, optimistic, turn).ToList();
+        var kept = line.Where(c => !c.Downloading).Take(1).ToList();
+        var regular = givers.Take(slots - 1 - kept.Count).Concat(kept).Concat(line)
             .Select(c => c.Peer).Distinct().Take(slots - 1).ToList();
+
+        // The optimistic slot looks for better partners, and only a download can have them
         var others = interested.Where(c => !regular.Contains(c.Peer)).ToList();
+        if (others.Any(c => c.Downloading))
+            others.RemoveAll(c => !c.Downloading);
 
         if (rotateOptimistic || optimistic is null || !others.Any(c => ReferenceEquals(c.Peer, optimistic)))
             optimistic = PickOptimistic(others, optimistic, random);

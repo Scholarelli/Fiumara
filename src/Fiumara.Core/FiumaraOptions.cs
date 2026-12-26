@@ -62,7 +62,7 @@ public record FiumaraOptions : ISwarmOptions, IChokerOptions
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(10);
 
     // Peers we upload to at the same time, whichever torrents they are on
-    public int UnchokeSlots { get; init; } = 4;
+    public int UnchokeSlots { get; init; } = 8;
     public TimeSpan RechokeInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan OptimisticUnchokeInterval { get; init; } = TimeSpan.FromSeconds(30);
 
