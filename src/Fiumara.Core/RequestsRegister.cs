@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Fiumara.Core;
 
 // Single source of truth for which blocks are currently requested, from which peers and since when. It also remembers
@@ -11,6 +13,8 @@ public class RequestsRegister
 
     // Of course blocks are compared by reference. Each block has at most one request per peer.
     private readonly Dictionary<Block, List<Request>> _requests = new(ReferenceEqualityComparer.Instance);
+    // Only the peers with at least one: a peer that left must not stay in memory
+    private readonly Dictionary<PeerConnection, int> _pendingOf = new(ReferenceEqualityComparer.Instance);
     private readonly TimeProvider _time;
 
     public TimeSpan Timeout { get; }
@@ -40,6 +44,7 @@ public class RequestsRegister
         }
 
         requests.Add(new Request(peer, _time.GetTimestamp(), Expired: false));
+        _pendingOf[peer] = _pendingOf.GetValueOrDefault(peer) + 1;
         return true;
     }
 
@@ -52,6 +57,8 @@ public class RequestsRegister
 
         if (requests.Count > 1)
             others = [.. requests.Select(r => r.Peer).Where(p => p != sender)];
+        foreach (var request in requests)
+            CountOneLess(request);
         return _requests.Remove(block);
     }
 
@@ -71,10 +78,21 @@ public class RequestsRegister
 
     public int CountPeerPending(PeerConnection peer)
     {
-        var count = 0;
-        foreach (var requests in _requests.Values)
-            if (IsPendingFrom(requests, peer)) count++;
+        var count = _pendingOf.GetValueOrDefault(peer);
+        Debug.Assert(count == _requests.Values.Count(r => IsPendingFrom(r, peer)),
+            $"The count of the requests pending for {peer.Endpoint} does not match the requests.");
         return count;
+    }
+
+    // An expired request was already taken off the count when it expired
+    private void CountOneLess(Request request)
+    {
+        if (request.Expired) return;
+
+        if (_pendingOf[request.Peer] == 1)
+            _pendingOf.Remove(request.Peer);
+        else
+            _pendingOf[request.Peer]--;
     }
 
     public void RemovePeerPending(PeerConnection peer)
@@ -82,6 +100,7 @@ public class RequestsRegister
         foreach (var requests in _requests.Values)
             if (IndexOf(requests, peer) is >= 0 and var index)
                 requests.RemoveAt(index);
+        _pendingOf.Remove(peer);
     }
 
     private static bool IsPendingFrom(List<Request> requests, PeerConnection peer) =>
@@ -110,6 +129,7 @@ public class RequestsRegister
                     continue;
 
                 expired.Add((block, request.Peer));
+                CountOneLess(request);
                 requests[i] = request with { Expired = true };
             }
 
