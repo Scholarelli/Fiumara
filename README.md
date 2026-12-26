@@ -5,8 +5,11 @@ Give it some time, let it grow.
 
 ## Where it stands
 
-- Downloads single-file torrents from the peers an HTTP tracker returns, and from the peers that connect to it. It
-  refuses the torrents with more than one file.
+- Downloads torrents with one or many files from the peers an HTTP tracker returns, and from the peers that connect to
+  it.
+- Treats the files of a torrent as one stream of bytes cut into pieces, and only the storage knows which files a piece
+  covers. It refuses the torrents with file names that lead outside their folder, keeps at most 40 files of each torrent
+  open, and never writes the padding between them (BEP 47).
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
@@ -18,8 +21,8 @@ Give it some time, let it grow.
 - Finds the peers that send wrong data. The hash of a piece that fails does not say whose block was wrong, so the
   piece is then asked from one peer at a time: a peer that sent all of a failed piece is a liar, and so is one whose
   block differs from the piece once it passes. A liar is banned, even if it has left in the meantime.
-- Resumes after a restart: at startup it hash-checks the pieces an earlier run left in the file and keeps those that
-  match, so a complete file makes it a seeder from the start.
+- Resumes after a restart: at startup it hash-checks the pieces an earlier run left on disk and keeps those that
+  match, so a complete download makes it a seeder from the start.
 - Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed` as
   soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what it
   uploaded and verified during this run, and what is left. When a tracker fails or refuses it, the next one in the
@@ -84,13 +87,17 @@ Give it some time, let it grow.
 - [x] **A session** owning the listener, the peer id and the list of the torrents. Every torrent keeps a loop of its
   own, so an error or a slow write in one does not hold up the others, and the session needs only a lock around its
   list.
-- [ ] **Many torrents from the CLI**, which still takes one torrent file and always writes to `download.txt`.
+- [ ] **Many torrents from the CLI**, which still takes one torrent file and always writes to `download.txt`, or to the
+  folder `download` when there is more than one file.
 - [ ] **Logs that name the torrent.** With two of them running, most lines do not say which one they are about.
 - [ ] **Shared limits and bans.** Each torrent counts its own connections, and a peer that one of them banned is still
   welcome in the others.
 - [ ] **A global choker** sharing the upload slots among the torrents, and disk I/O as an actor of its own.
 - [ ] **Progress for UIs**: an immutable snapshot with verified bytes and transfer rates.
-- [ ] **Multi-file torrents**, which are refused until then.
+- [x] **Multi-file torrents.** The peers, the picker and the hashes did not change: to them, the files are one stream of
+  bytes.
+- [ ] **Asking nobody for the padding.** We know it is all zeros, but we still download it. With many small files it can
+  be most of the traffic.
 - [ ] **Disk cache** to avoid reading the same piece from disk for multiple peers.
 - [x] **Optimization** to reduce allocations: a download now allocates about a hundredth of what it used to.
 - [ ] **Web UI.**
