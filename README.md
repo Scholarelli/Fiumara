@@ -5,12 +5,13 @@ Give it some time, let it grow.
 
 ## Where it stands
 
-- Downloads single-file torrents from the peers an HTTP tracker returns, and from the peers that connect to it.
+- Downloads single-file torrents from the peers an HTTP or UDP tracker returns, and from the peers that connect to it.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
 - Picks partial pieces first, then one of the ten rarest. It keeps as many requests on the way to each peer as the peer
   answers in about a second, so a fast one is never left waiting and a slow one holds few blocks.
+- The very first piece is any the peer has instead: more peers can help with it, and we need something to trade.
 - Endgame: once every block still missing has been requested, the peers with few requests left are asked for those
   blocks too, the ones asked from the fewest peers first. The first answer cancels the other requests, so one slow peer
   does not hold up the end of a download.
@@ -44,6 +45,7 @@ Give it some time, let it grow.
   giving a regular slot to a peer that snubs it, and making a peer it never unchoked three times as likely to get the
   optimistic one), and serves their requests by reading the blocks back from disk. Once it has everything nobody gives
   it anything, so the interested peers take turns of 30 seconds instead, in the order they started waiting.
+- Gives a free slot to an interested peer at once, without waiting for the next rechoke.
 - Keeps seeding once the download is complete, until the host stops it (Ctrl+C in the CLI) or an error does, such as
   a file that can no longer be read: either way peers, ticker and file are closed in order, and `Completion` ends
   with the reason.
@@ -67,7 +69,7 @@ Give it some time, let it grow.
 - [x] **Interest.** Be interested in a peer when it has a piece we lack, not when the picker has a free block for it.
 - [x] **Choking once we have everything.** The interested peers take turns, and newcomers are favoured for the
   optimistic slot.
-- [ ] **Choking, the finer points.** Unchoke at once a peer that becomes interested while a slot is free.
+- [x] **Choking, the finer points.** Unchoke at once a peer that becomes interested while a slot is free.
 - [x] **Missing timeouts.** TCP connect, sending keep-alives, dropping silent peers, peers that choke us forever.
 - [x] **Tracker.** Re-announce at the interval the tracker gives, report real `uploaded`/`downloaded`/`left`,
   send the `started`/`completed`/`stopped` events.
@@ -99,5 +101,5 @@ Give it some time, let it grow.
 - [ ] Fast extension (BEP 6).
 - [ ] Magnet links and metadata exchange (BEP 9, BEP 10).
 - [ ] DHT (BEP 5) and peer exchange (BEP 11).
-- [ ] UDP trackers (BEP 15).
+- [x] UDP trackers (BEP 15), over IPv4.
 - [ ] NAT traversal (UPnP, NAT-PMP), so that peers outside the local network can reach the listener.
