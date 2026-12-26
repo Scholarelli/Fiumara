@@ -265,6 +265,14 @@ public partial class TorrentHandle
         }
         Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Length, outcome);
 
+        // Before the write to disk: the sooner they leave, the fewer blocks arrive twice
+        var cancels = _pieceManager.TakeCancels();
+        foreach (var (peer, request) in cancels)
+        {
+            peer.CancelBlock(request.PieceIndex, request.Offset, request.Length);
+            Log.RequestCancelled(_logger, peer.Endpoint, request.PieceIndex, request.Offset);
+        }
+
         switch (outcome)
         {
             case BlockOutcome.PieceVerified:
@@ -302,6 +310,11 @@ public partial class TorrentHandle
             Log.WrongData(_logger, liar.Endpoint, b.PieceIndex);
             _swarm.Ban(liar);
         }
+
+        // Their pipelines have room again
+        foreach (var (peer, _) in cancels)
+            if (_swarm.TryGetState(peer, out var state))
+                FillPeerPipeline(peer, state);
     }
 
 
@@ -535,5 +548,9 @@ public partial class TorrentHandle
 
         [LoggerMessage(1023, LogLevel.Warning, "Peer {Endpoint} sent wrong data for piece {PieceIndex}.")]
         public static partial void WrongData(ILogger logger, IPEndPoint endpoint, int pieceIndex);
+
+        [LoggerMessage(1025, LogLevel.Trace,
+            "Cancelling the request to peer {Endpoint} for offset {Offset} of piece {PieceIndex}: another peer sent it.")]
+        public static partial void RequestCancelled(ILogger logger, IPEndPoint endpoint, int pieceIndex, int offset);
     }
 }

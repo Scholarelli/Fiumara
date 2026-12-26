@@ -119,6 +119,7 @@ public class PieceManager
     private int _haveCount;
     private readonly Dictionary<Piece, SuspectPiece> _suspects = [];
     private readonly HashSet<PeerConnection> _liars = [];
+    private readonly List<(PeerConnection Peer, BlockRequest Request)> _cancels = [];
 
     // A few pieces, however big the torrent is
     private readonly List<Piece> _inProgress = [];
@@ -279,7 +280,7 @@ public class PieceManager
     public BlockRequest? ReserveNextBlock(PeerConnection peerConnection, bool[] peerHas)
     {
         var piece = GetNextPieceToDownload(peerHas, peerConnection);
-        if (piece == null) return null;
+        if (piece == null) return InEndgame ? ReserveDuplicate(peerConnection, peerHas) : null;
         if (!piece.InProgress) Start(piece);
 
         var block = NextFreeBlock(piece);
@@ -289,8 +290,32 @@ public class PieceManager
             throw new InvalidOperationException(
                 $"Block at offset {block.Offset} of piece {piece.Index} was chosen while already requested.");
 
+        return Reserved(piece, block, peerConnection);
+    }
+
+    // Every block we lack is already requested: asking other peers too avoids waiting on the slowest one
+    public bool InEndgame =>
+        _inProgress.Count > 0 && _haveCount + _inProgress.Count == _pieces.Length
+                              && _inProgress.TrueForAll(p => NextFreeBlock(p) is null);
+
+    private BlockRequest? ReserveDuplicate(PeerConnection peer, bool[] peerHas)
+    {
+        var leastAsked = _inProgress
+            .Where(p => peerHas[p.Index] && CanAsk(p, peer))
+            .SelectMany(p => p.Blocks, (piece, block) => new { Piece = piece, Block = block })
+            .Where(c => c.Block.State == State.Missing && !_requests.IsPendingFrom(c.Block, peer))
+            .MinBy(c => _requests.CountPending(c.Block));
+
+        if (leastAsked is null) return null;
+
+        _requests.TryAddDuplicate(leastAsked.Block, peer);
+        return Reserved(leastAsked.Piece, leastAsked.Block, peer);
+    }
+
+    private BlockRequest Reserved(Piece piece, Block block, PeerConnection peer)
+    {
         if (_suspects.TryGetValue(piece, out var suspect))
-            suspect.Source = peerConnection;
+            suspect.Source = peer;
 
         return new BlockRequest(piece.Index, (int)block.Offset, (int)block.Size);
     }
@@ -305,7 +330,9 @@ public class PieceManager
 
         // Only a peer we asked closes the block's requests, even with a late answer: nothing else touches the piece
         var block = piece.BlockAt(offset);
-        if (!_requests.TryRemove(block, sender)) return BlockOutcome.Unrequested;
+        if (!_requests.TryRemove(block, sender, out var others)) return BlockOutcome.Unrequested;
+        foreach (var other in others)
+            _cancels.Add((other, new BlockRequest(pieceIndex, offset, data.Length)));
 
         // Requests exist only for missing blocks
         if (block.State == State.Completed)
@@ -344,6 +371,15 @@ public class PieceManager
         PeerConnection[] liars = [.. _liars];
         _liars.Clear();
         return liars;
+    }
+
+    // The requests that another peer has answered since the last call
+    public IReadOnlyList<(PeerConnection Peer, BlockRequest Request)> TakeCancels()
+    {
+        if (_cancels.Count == 0) return [];
+        var cancels = _cancels.ToArray();
+        _cancels.Clear();
+        return cancels;
     }
 
     public IReadOnlyList<(Block Block, PeerConnection Peer)> RemoveExpiredRequests()
