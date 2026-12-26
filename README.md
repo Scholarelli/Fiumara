@@ -34,7 +34,8 @@ Give it some time, let it grow.
 - Remembers why each peer it called has left, and calls it again accordingly: after a minute when the connection
   dropped or went silent, after ten when it snubbed us or no block went either way, after one and then two minutes
   when it could not be reached (giving up after three failures in a row, until the tracker lists it again), and never
-  when it was ourselves or had a peer id we were already connected to. A peer that misbehaved is banned: we never call
+  when it was ourselves or had a peer id we were already connected to. A peer that broke the protocol is called again
+  after ten minutes too: it may be a bug, or a habit we do not know. Only wrong data gets a peer banned: we never call
   it again, and refuse the calls from its address, since a caller comes from a new port each time.
 - Puts a limit on every wait: 15 seconds for a peer to answer our call and 5 for its handshake, 2 minutes for a peer
   to send anything at all (we send a keep-alive after one minute without writing), and 10 minutes for a block to go
