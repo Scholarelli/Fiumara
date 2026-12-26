@@ -13,9 +13,11 @@ Give it some time, let it grow.
 - Reads torrents of version 1, of version 2 (BEP 52) and hybrids, which have both. A hybrid has two info hashes: both
   are announced, and each connection speaks the best version that the two sides know. When its two versions do not
   describe the same files, version 1 goes on alone.
-- One event loop per torrent owns all the state with actors talking to it through events.
-- Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
-  the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
+- One event loop per torrent owns all the state with actors talking to it through events. The disk is one of them: a
+  worker for each torrent does its reads and writes, so after the startup check the loop never waits for the disk.
+- Runs many torrents in one session, which owns what a client has only one of: the port, the peer id, the upload slots
+  and the list of the torrents. An error in one torrent leaves the others running, and a torrent can be added or
+  removed at any time.
 - Picks partial pieces first, then one of the ten rarest. It keeps as many requests on the way to each peer as the peer
   answers in about a second, so a fast one is never left waiting and a slow one holds few blocks.
 - The very first piece is any the peer has instead: more peers can help with it, and we need something to trade.
@@ -54,16 +56,22 @@ Give it some time, let it grow.
 - Puts a limit on every wait: 15 seconds for a peer to answer our call and 5 for its handshake, 2 minutes for a peer
   to send anything at all (we send a keep-alive after one minute without writing), and 10 minutes for a block to go
   either way. The last one ends the connections of no use to either side, such as a peer that chokes us for good.
+  A peer we want nothing from is not idle while it waits for an upload slot: its 10 minutes start when it gets one.
 - Keeps in memory only the pieces in progress. Once a piece is on disk its blocks are forgotten, together with the peers
   that sent them, and its buffer goes to the next piece. The blocks on their way to or from a peer come from a pool.
+  When 16 MiB of pieces wait to be written, no other piece is started until the disk catches up.
 - Listens for the peers of every torrent on `ListenPort` (0 lets the system choose) and announces the port it actually
   got. It answers a caller's handshake as soon as the info hash says which torrent it wants, or hangs up when that
   torrent is not running. Each torrent keeps separate limits for the connections it opens and the ones it accepts.
-- Uploads too: sends its bitfield, unchokes the interested peers that give it the most plus an optimistic one (never
-  giving a regular slot to a peer that snubs it, and making a peer it never unchoked three times as likely to get the
-  optimistic one), and serves their requests by reading the blocks back from disk. Once it has everything nobody gives
-  it anything, so the interested peers take turns of 30 seconds instead, in the order they started waiting.
-- Gives a free slot to an interested peer at once, without waiting for the next rechoke.
+- Uploads too: sends its bitfield, and serves the requests of the peers it unchokes by reading the blocks back from
+  disk. All the torrents share 8 upload slots. They go to the interested peers that give us the most, on any torrent,
+  plus an optimistic one (never giving a regular slot to a peer that snubs us, and making a peer we never unchoked three
+  times as likely to get the optimistic one).
+- Nobody gives us anything on a torrent we seed, so one slot is kept for those torrents. The interested peers take turns
+  of 30 seconds in it, and in the slots that are left over, in the order they started waiting. The optimistic slot is
+  for the downloads, as long as there are any.
+- When a peer becomes interested, a free slot goes out at once, without waiting for the next rechoke: to the peer that
+  has waited longest, on any torrent.
 - Keeps seeding once the download is complete, until the host stops it (Ctrl+C in the CLI) or an error does, such as
   a file that can no longer be read: either way peers, ticker and file are closed in order, and `Completion` ends
   with the reason.
@@ -111,7 +119,7 @@ Give it some time, let it grow.
 - [ ] **Logs that name the torrent.** With two of them running, most lines do not say which one they are about.
 - [ ] **Shared limits and bans.** Each torrent counts its own connections, and a peer that one of them banned is still
   welcome in the others.
-- [ ] **A global choker** sharing the upload slots among the torrents, and disk I/O as an actor of its own.
+- [x] **A global choker** sharing the upload slots among the torrents, and disk I/O as an actor of its own.
 - [ ] **Progress for UIs**: an immutable snapshot with verified bytes and transfer rates.
 - [x] **Multi-file torrents.** The peers, the picker and the hashes did not change: to them, the files are one stream of
   bytes.
