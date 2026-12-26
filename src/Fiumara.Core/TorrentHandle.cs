@@ -462,9 +462,13 @@ public partial class TorrentHandle
                 break;
             case HashesReceived h:
                 if (_pieceManager.OnHashesReceived(h.Peer, h.Request, h.Hashes) is { } piece)
+                {
+                    Log.HashesReceived(_logger, h.Peer.Endpoint, piece.Index);
                     BanLiars(piece.Index);
+                }
                 break;
             case HashesRefused h:
+                Log.HashesRefused(_logger, h.Peer.Endpoint);
                 state.RefusesHashes = true;
                 _pieceManager.ReleaseHashes(h.Peer);
                 break;
@@ -581,5 +585,11 @@ public partial class TorrentHandle
 
         [LoggerMessage(1024, LogLevel.Warning, "No tracker answered: asking them again in {RetryInterval}.")]
         public static partial void NoTrackerAnswered(ILogger logger, TimeSpan retryInterval);
+
+        [LoggerMessage(1025, LogLevel.Trace, "Peer {Endpoint} gave us the hashes of the blocks of piece {PieceIndex}.")]
+        public static partial void HashesReceived(ILogger logger, IPEndPoint endpoint, int pieceIndex);
+
+        [LoggerMessage(1026, LogLevel.Debug, "Peer {Endpoint} refuses to give us hashes: we stop asking it.")]
+        public static partial void HashesRefused(ILogger logger, IPEndPoint endpoint);
     }
 }
