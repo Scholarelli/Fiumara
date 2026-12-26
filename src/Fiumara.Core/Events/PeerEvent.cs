@@ -31,3 +31,7 @@ public record InterestedStateChanged(PeerConnection Peer, bool IsInterested) : P
 public record RequestReceived(PeerConnection Peer, BlockRequest Request) : PeerEvent(Peer);
 public record CancelReceived(PeerConnection Peer, BlockRequest Request) : PeerEvent(Peer);
 public record BlockSent(PeerConnection Peer, int Length) : PeerEvent(Peer);
+public record HashesRequested(PeerConnection Peer, HashRequest Request) : PeerEvent(Peer);
+public record HashesReceived(PeerConnection Peer, HashRequest Request, byte[] Hashes) : PeerEvent(Peer);
+public record HashesRefused(PeerConnection Peer, HashRequest Request) : PeerEvent(Peer);
+public record HashesSent(PeerConnection Peer) : PeerEvent(Peer);

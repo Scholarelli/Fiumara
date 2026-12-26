@@ -308,9 +308,14 @@ public partial class TorrentHandle
                 break;
         }
 
+        BanLiars(b.PieceIndex);
+    }
+
+    private void BanLiars(int pieceIndex)
+    {
         foreach (var liar in _pieceManager.TakeLiars())
         {
-            Log.WrongData(_logger, liar.Endpoint, b.PieceIndex);
+            Log.WrongData(_logger, liar.Endpoint, pieceIndex);
             _swarm.Ban(liar);
         }
     }
@@ -439,6 +444,20 @@ public partial class TorrentHandle
                 _swarm.OnBlockExchanged(s.Peer);
                 await _uploader.OnBlockSentAsync(s.Peer, state, s.Length);
                 break;
+            case HashesRequested h:
+                await _uploader.OnHashRequestAsync(h.Peer, state, h.Request);
+                break;
+            case HashesSent s:
+                await _uploader.OnMessageSentAsync(s.Peer, state);
+                break;
+            case HashesReceived h:
+                if (_pieceManager.OnHashesReceived(h.Peer, h.Request, h.Hashes) is { } piece)
+                    BanLiars(piece.Index);
+                break;
+            case HashesRefused h:
+                state.RefusesHashes = true;
+                _pieceManager.ReleaseHashes(h.Peer);
+                break;
             case InterestedStateChanged i:
                 _swarm.OnPeerInterest(i.Peer, i.IsInterested);
                 if (i.IsInterested)
@@ -468,6 +487,9 @@ public partial class TorrentHandle
 
             peer.RequestBlock(request.PieceIndex, request.Offset, request.Length);
             Log.BlockRequested(_logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length);
+            if (state.RefusesHashes) continue;
+            foreach (var hashes in _pieceManager.ReserveHashes(peer, request.PieceIndex))
+                peer.RequestHashes(hashes);
         }
     }
 

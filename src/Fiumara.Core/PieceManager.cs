@@ -28,6 +28,7 @@ public enum BlockOutcome
     Rejected,       // invalid piece index, offset or length: the peer is misbehaving
     Unrequested,    // we did not ask this peer for the block, or no longer wait for it: discarded
     Stored,         // saved, but the piece is not complete yet
+    BlockCorrupted, // the block does not match its own hash, so its sender lied: it is still missing
     PieceVerified,  // the piece is complete and its hash matches
     PieceCorrupted  // the piece is complete but its hash is wrong: its blocks are missing again
 }
@@ -45,13 +46,15 @@ public class Piece
 
     // Its own hash in version 1, its place in the tree of its file in version 2
     private readonly byte[]? _sha1;
-    private readonly HashTree? _tree;
+    internal HashTree? Tree { get; }
+    internal bool StartsTree => Tree is not null && _indexInFile == 0;
     private readonly int _indexInFile;
 
     // Only while the piece is in progress: from its first request until it is on disk
     public Block[] Blocks { get; private set; } = [];
     public byte[]? Buffer {get; private set;}
     public bool InProgress => Buffer is not null;
+    internal BlockHashes? BlockHashes { get; private set; }
     public ReadOnlyMemory<byte> Data => Buffer.AsMemory(0, (int)Size);
 
     internal Piece(int index, long size, long padding, byte[]? sha1, HashTree? tree, int indexInFile)
@@ -59,13 +62,14 @@ public class Piece
         Index = index;
         Size = size;
         Padding = padding;
-        (_sha1, _tree, _indexInFile) = (sha1, tree, indexInFile);
+        (_sha1, Tree, _indexInFile) = (sha1, tree, indexInFile);
     }
 
     // The buffer can be longer than the piece
     public void Start(byte[] buffer)
     {
         Buffer = buffer;
+        BlockHashes = Tree is null ? null : new BlockHashes(Tree, _indexInFile, Size);
         int blockCount = (int)Math.Ceiling((double) Size / BlockSize);
 
         Blocks = new Block[blockCount];
@@ -81,7 +85,7 @@ public class Piece
     public byte[] Finish()
     {
         var buffer = Buffer!;
-        (Blocks, Buffer) = ([], null);
+        (Blocks, Buffer, BlockHashes) = ([], null, null);
         return buffer;
     }
 
@@ -103,7 +107,7 @@ public class Piece
 
     public bool VerifyHash() => InProgress && Matches(Data.Span);
 
-    public bool Matches(ReadOnlySpan<byte> data) => _tree?.Matches(_indexInFile, data) ?? MatchesSha1(data);
+    public bool Matches(ReadOnlySpan<byte> data) => Tree?.Matches(_indexInFile, data) ?? MatchesSha1(data);
 
     private bool MatchesSha1(ReadOnlySpan<byte> data)
     {
@@ -133,6 +137,7 @@ public class PieceManager
     private int _haveCount;
     private readonly Dictionary<Piece, SuspectPiece> _suspects = [];
     private readonly HashSet<PeerConnection> _liars = [];
+    private readonly ILookup<string, (HashTree Tree, int FirstPiece)> _trees;
 
     // A few pieces, however big the torrent is
     private readonly List<Piece> _inProgress = [];
@@ -147,6 +152,8 @@ public class PieceManager
         _isFree = b => b.State == State.Missing && !_requests.IsPending(b);
 
         _pieces = CreatePieces(torrent);
+        _trees = _pieces.Where(p => p.StartsTree)
+            .ToLookup(p => Convert.ToHexString(p.Tree!.Root), p => (p.Tree!, p.Index));
         _bufferSize = (int)Math.Min(torrent.PieceLength, torrent.TotalSize);
         _availability = new int[_pieces.Length];
         _states = new PieceState[_pieces.Length];
@@ -341,6 +348,12 @@ public class PieceManager
             throw new InvalidOperationException(
                 $"Block at offset {offset} of piece {pieceIndex} was requested while completed.");
 
+        if (piece.BlockHashes?.Refute(offset, data) == true)
+        {
+            _liars.Add(sender);
+            return BlockOutcome.BlockCorrupted;
+        }
+
         piece.SaveBlock(block, data, sender);
         if (!piece.IsComplete()) return BlockOutcome.Stored;
         if (piece.VerifyHash())
@@ -353,6 +366,50 @@ public class PieceManager
         Suspect(piece);
         piece.Reset();
         return BlockOutcome.PieceCorrupted;
+    }
+
+    // The trees of the files with this root
+    internal IEnumerable<(HashTree Tree, int FirstPiece)> TreesOf(byte[] root) => _trees[Convert.ToHexString(root)];
+
+    // What to ask the peer for, so that every block of the piece can be checked on its own. We ask one peer at a time.
+    public IReadOnlyList<HashRequest> ReserveHashes(PeerConnection peer, int pieceIndex)
+    {
+        if (_pieces[pieceIndex].BlockHashes is not { Source: null } hashes)
+            return [];
+
+        hashes.Source = peer;
+        return hashes.Missing;
+    }
+
+    // The piece they belong to, or null when we are not waiting for them. The tree tells whether they are right, so it
+    // does not matter who sent them.
+    public Piece? OnHashesReceived(PeerConnection sender, HashRequest request, byte[] hashes)
+    {
+        foreach (var piece in _inProgress)
+        {
+            if (piece.BlockHashes?.TryAdd(request, hashes) is not { } right)
+                continue;
+            if (right)
+                RecheckBlocks(piece);
+            else
+                _liars.Add(sender);
+            return piece;
+        }
+
+        return null;
+    }
+
+    // The blocks that came before their hashes
+    private void RecheckBlocks(Piece piece)
+    {
+        foreach (var block in piece.Blocks.Where(b => b.State == State.Completed))
+        {
+            var data = piece.Data.Span.Slice((int)block.Offset, (int)block.Size);
+            if (!piece.BlockHashes!.Refute((int)block.Offset, data))
+                continue;
+            block.State = State.Missing;
+            _liars.Add(block.Sender!);
+        }
     }
 
     private void Suspect(Piece failed)
@@ -389,9 +446,18 @@ public class PieceManager
         ReleaseSuspects(peerConnection);
     }
 
-    // The peer left, choked us or let a request expire: another peer may go on with its suspect pieces
+    public void ReleaseHashes(PeerConnection peer)
+    {
+        foreach (var piece in _inProgress)
+            if (piece.BlockHashes is { } hashes && hashes.Source == peer)
+                hashes.Source = null;
+    }
+
+    // The peer left, choked us or let a request expire: another peer may go on with its suspect pieces, and give us the
+    // hashes that it did not
     private void ReleaseSuspects(PeerConnection peer)
     {
+        ReleaseHashes(peer);
         foreach (var suspect in _suspects.Values.Where(s => s.Source == peer))
             suspect.Source = null;
     }

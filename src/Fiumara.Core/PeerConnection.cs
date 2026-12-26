@@ -163,6 +163,9 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                         new RequestReceived(this, new BlockRequest(request.PieceIndex, request.Offset, request.Length)),
                     PeerMessage.Cancel cancel =>
                         new CancelReceived(this, new BlockRequest(cancel.PieceIndex, cancel.Offset, cancel.Length)),
+                    PeerMessage.HashesWanted m => new HashesRequested(this, m.Wanted),
+                    PeerMessage.Hashes m => new HashesReceived(this, m.Wanted, m.Values),
+                    PeerMessage.HashesRefused m => new HashesRefused(this, m.Wanted),
                     PeerMessage.KeepAlive or PeerMessage.Unknown => null,
                     _ => throw new UnreachableException($"Unhandled message {decodedMessage}")
                 };
@@ -237,6 +240,12 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     public void SendPiece(int pieceIndex, int offset, IMemoryOwner<byte> block, int length) =>
         Send(new PeerMessage.Piece(pieceIndex, offset, block, length));
 
+    public void RequestHashes(HashRequest request) => Send(new PeerMessage.HashesWanted(request));
+
+    public void SendHashes(HashRequest request, byte[] hashes) => Send(new PeerMessage.Hashes(request, hashes));
+
+    public void RefuseHashes(HashRequest request) => Send(new PeerMessage.HashesRefused(request));
+
     private void Send(PeerMessage message) => _outbox.Writer.TryWrite(message);
 
     private async Task WriteLoopAsync(CancellationToken cancellationToken)
@@ -253,6 +262,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                 Volatile.Write(ref _lastWrite, Stopwatch.GetTimestamp());
                 if (message is PeerMessage.Piece piece)
                     _engineChannel!.TryWrite(new BlockSent(this, piece.Length));
+                else if (message is PeerMessage.Hashes)
+                    _engineChannel!.TryWrite(new HashesSent(this));
             }
         }
         catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)

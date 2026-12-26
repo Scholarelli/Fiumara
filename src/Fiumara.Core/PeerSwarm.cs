@@ -23,7 +23,11 @@ internal sealed class PeerState(int pieceCount)
     public long BytesReceivedAtRechoke { get; set; }
     public long BytesSent { get; set; }
     public List<BlockRequest> IncomingRequests { get; } = [];
-    public int BlocksInFlight { get; set; }
+    public Queue<HashRequest> IncomingHashRequests { get; } = [];
+    // Blocks and hashes we gave to the connection, and that it has not sent yet
+    public int MessagesInFlight { get; set; }
+    // It refused to give us hashes once: we do not ask it again
+    public bool RefusesHashes { get; set; }
     public bool[] Has { get; set; } = new bool[pieceCount];
     public byte[]? RemotePeerId { get; set; }
     public long? SnubbedSince { get; set; }

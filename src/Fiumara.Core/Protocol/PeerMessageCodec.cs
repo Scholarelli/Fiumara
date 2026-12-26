@@ -31,12 +31,19 @@ internal static class PeerMessageCodec
     private const byte RequestId = 6;
     private const byte PieceId = 7;
     private const byte CancelId = 8;
+    private const byte HashRequestId = 21;
+    private const byte HashesId = 22;
+    private const byte HashRejectId = 23;
+
+    // The root of the file and four fields
+    private const int HashRequestLength = HashTree.HashLength + 4 * 4;
 
     private static readonly Dictionary<byte, int> FixedPayloadLength = new()
     {
         [ChokeId] = 0, [UnchokeId] = 0, [InterestedId] = 0, [NotInterestedId] = 0,
         [HaveId] = 4,
         [RequestId] = 12, [CancelId] = 12,
+        [HashRequestId] = HashRequestLength, [HashRejectId] = HashRequestLength
     };
 
     // The whole message, 4-byte length prefix included, ready to be written on the socket
@@ -56,6 +63,9 @@ internal static class PeerMessageCodec
                 Frame(output, PieceId, [m.PieceIndex, m.Offset], m.Block.Memory.Span[..m.Length]);
                 break;
             case PeerMessage.Cancel m: Frame(output, CancelId, [m.PieceIndex, m.Offset, m.Length]); break;
+            case PeerMessage.HashesWanted m: Frame(output, HashRequestId, [], Pack(m.Wanted)); break;
+            case PeerMessage.Hashes m: Frame(output, HashesId, [], [.. Pack(m.Wanted), .. m.Values]); break;
+            case PeerMessage.HashesRefused m: Frame(output, HashRejectId, [], Pack(m.Wanted)); break;
             default: throw new ArgumentException($"{message.GetType().Name} cannot be encoded.", nameof(message));
         }
     }
@@ -89,11 +99,22 @@ internal static class PeerMessageCodec
             return false;
         }
 
+        if (id == HashesId && (payload.Length < HashRequestLength || payload.Length % HashTree.HashLength != 16))
+        {
+            error = $"Hashes message has a {payload.Length}-byte payload, which is not a whole number of hashes.";
+            return false;
+        }
+
         // Protocol integers are unsigned: one that does not fit an int is malformed
-        int fields = id switch { HaveId => 1, PieceId => 2, RequestId or CancelId => 3, _ => 0 };
+        int fields = id switch
+        {
+            HaveId => 1, PieceId => 2, RequestId or CancelId => 3,
+            HashRequestId or HashesId or HashRejectId => 4, _ => 0
+        };
+        var numbers = fields == 4 ? payload[HashTree.HashLength..] : payload;
         for (int i = 0; i < fields; i++)
         {
-            if ((payload[i * 4] & 0x80) != 0)
+            if ((numbers[i * 4] & 0x80) != 0)
             {
                 error = $"Message {id} has a field larger than {int.MaxValue}.";
                 return false;
@@ -112,6 +133,9 @@ internal static class PeerMessageCodec
             PieceId => new PeerMessage.Piece(ReadField(payload, 0), ReadField(payload, 1), Rent(payload[8..]),
                 payload.Length - 8),
             CancelId => new PeerMessage.Cancel(ReadField(payload, 0), ReadField(payload, 1), ReadField(payload, 2)),
+            HashRequestId => new PeerMessage.HashesWanted(Unpack(payload)),
+            HashesId => new PeerMessage.Hashes(Unpack(payload), payload[HashRequestLength..].ToArray()),
+            HashRejectId => new PeerMessage.HashesRefused(Unpack(payload)),
             _ => new PeerMessage.Unknown(id)
         };
         return true;
@@ -247,6 +271,23 @@ internal static class PeerMessageCodec
             BinaryPrimitives.WriteInt32BigEndian(frame[(5 + i * 4)..], fields[i]);
         data.CopyTo(frame[(5 + fields.Length * 4)..]);
         output.Advance(5 + payloadLength);
+    }
+
+    private static byte[] Pack(HashRequest request)
+    {
+        var bytes = new byte[HashRequestLength];
+        request.Root.CopyTo(bytes, 0);
+        int[] fields = [request.Layer, request.Index, request.Count, request.ProofLayers];
+        for (int i = 0; i < fields.Length; i++)
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(HashTree.HashLength + i * 4), fields[i]);
+        return bytes;
+    }
+
+    private static HashRequest Unpack(ReadOnlySpan<byte> payload)
+    {
+        var fields = payload[HashTree.HashLength..];
+        return new HashRequest(payload[..HashTree.HashLength].ToArray(), ReadField(fields, 0), ReadField(fields, 1),
+            ReadField(fields, 2), ReadField(fields, 3));
     }
 
     private static IMemoryOwner<byte> Rent(ReadOnlySpan<byte> data)

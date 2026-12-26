@@ -18,6 +18,11 @@ internal abstract record PeerMessage
     internal sealed record Piece(int PieceIndex, int Offset, IMemoryOwner<byte> Block, int Length) : PeerMessage;
     internal sealed record Cancel(int PieceIndex, int Offset, int Length) : PeerMessage;
 
+    // Version 2 (BEP 52)
+    internal sealed record HashesWanted(HashRequest Wanted) : PeerMessage;
+    internal sealed record Hashes(HashRequest Wanted, byte[] Values) : PeerMessage;
+    internal sealed record HashesRefused(HashRequest Wanted) : PeerMessage;
+
     // An id this client does not implement (e.g. extensions it never announced)
     internal sealed record Unknown(byte Id) : PeerMessage;
 }
