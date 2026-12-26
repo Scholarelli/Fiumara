@@ -36,6 +36,9 @@ public record FiumaraOptions : ISwarmOptions
     public int MinPipelineSize { get; init; } = 3;
     public int MaxPipelineSize { get; init; } = Uploader.AnnouncedRequests;
 
+    // Verified pieces that may wait for the disk, in bytes: past this, no other piece is started until it catches up
+    public long MaxBytesBeingWritten { get; init; } = 16 * 1024 * 1024;
+
     // How long a block request may stay unanswered before the block is handed to another peer
     public TimeSpan RequestTimeout { get; init; } = RequestsRegister.DefaultTimeout;
 
@@ -78,6 +81,7 @@ public record FiumaraOptions : ISwarmOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxInboundPeers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinPipelineSize);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPipelineSize, MinPipelineSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxBytesBeingWritten);
         ThrowIfNotPositive(RequestTimeout);
         ThrowIfNotPositive(TickPeriod);
         ThrowIfNotPositive(ConnectTimeout);

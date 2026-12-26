@@ -155,11 +155,17 @@ public class PieceManager
     private readonly List<Piece> _inProgress = [];
     private readonly Stack<byte[]> _spareBuffers = [];
 
+    // Verified, but still on their way to the disk
+    private readonly long _maxBytesBeingWritten;
+    private long _bytesBeingWritten;
+
     // Created once: written where it is used, this lambda would be a new object on every call
     private readonly Func<Block, bool> _isFree;
 
-    public PieceManager(TorrentInfo torrent, RequestsRegister? requests = null)
+    public PieceManager(TorrentInfo torrent, RequestsRegister? requests = null,
+        long maxBytesBeingWritten = long.MaxValue)
     {
+        _maxBytesBeingWritten = maxBytesBeingWritten;
         _requests = requests ?? new RequestsRegister();
         _isFree = b => b.State == State.Missing && !_requests.IsPending(b);
 
@@ -231,6 +237,9 @@ public class PieceManager
 
     public bool HasAllPieces => _haveCount == _pieces.Length;
 
+    // Starting other pieces would only fill the memory
+    public bool DiskIsBehind => _bytesBeingWritten >= _maxBytesBeingWritten;
+
     // The bytes of the pieces we do not have yet: what the tracker calls left
     public long BytesLeft => _pieces.Where(p => !Has(p.Index)).Sum(p => p.Size);
 
@@ -251,6 +260,7 @@ public class PieceManager
 
         _states[pieceIndex] = PieceState.Have;
         _haveCount++;
+        _bytesBeingWritten -= _pieces[pieceIndex].Size;
         Finish(_pieces[pieceIndex]);
     }
 
@@ -282,6 +292,8 @@ public class PieceManager
     {
         Debug.Assert(_haveCount == _states.Count(s => s == PieceState.Have),
             "The count of the pieces we have does not match their states.");
+        Debug.Assert(_bytesBeingWritten == _inProgress.Where(p => p.IsComplete()).Sum(p => p.Size),
+            "The count of the bytes being written does not match the complete pieces.");
         for (var i = 0; i < _pieces.Length; i++)
         {
             Debug.Assert(!Has(i) || !_pieces[i].InProgress, $"Piece {i} is written but still holds its buffer.");
@@ -304,6 +316,9 @@ public class PieceManager
             if (peerHas[piece.Index] && CanAsk(piece, peer) && NextFreeBlock(piece) is not null)
                 return piece;
         }
+
+        if (DiskIsBehind)
+            return null;
 
         // The first piece gives us something to trade, and few peers could help us with the rarest
         return _haveCount == 0 ? PickAny(peerHas) : PickRarest(peerHas);
@@ -422,6 +437,7 @@ public class PieceManager
         {
             if (_suspects.Remove(piece, out var cleared))
                 _liars.UnionWith(cleared.LiarsAgainst(piece.Buffer!));
+            _bytesBeingWritten += piece.Size;
             return BlockOutcome.PieceVerified;
         }
 

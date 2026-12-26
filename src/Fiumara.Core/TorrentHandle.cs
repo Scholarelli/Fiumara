@@ -75,7 +75,8 @@ public partial class TorrentHandle
         _announcers = [.. _torrent.InfoHashes.Select(infoHash =>
             (infoHash, new Announcer(_torrent.AnnounceList, _options.TrackerRetryInterval, _timeProvider)))];
 
-        _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
+        _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider),
+            _options.MaxBytesBeingWritten);
         _storage = new PieceStorage(Files, _torrent.PieceLength);
         _disk = new DiskWorker(_storage, _eventChannel.Writer);
         _uploader = new Uploader(_pieceManager, _disk, loggers.CreateLogger<Uploader>());
@@ -362,8 +363,15 @@ public partial class TorrentHandle
     // Only now is the piece ours: the peers may ask for it, and it is read back from the disk
     private void OnPieceWritten(int pieceIndex)
     {
+        var diskWasBehind = _pieceManager.DiskIsBehind;
         CountPiece(pieceIndex);
         _swarm.BroadcastHave(pieceIndex);
+
+        // In the meantime the peers had nothing to send us
+        if (diskWasBehind && !_pieceManager.DiskIsBehind)
+            foreach (var (peer, state) in _swarm.ActivePeers)
+                FillPeerPipeline(peer, state);
+
         if (!_pieceManager.HasAllPieces)
             return;
 
