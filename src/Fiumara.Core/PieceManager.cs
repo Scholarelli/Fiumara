@@ -91,15 +91,11 @@ public class Piece
         block.Sender = sender;
     }
 
-    public bool VerifyHash()
-    {
-        if (Buffer == null)
-            return false;
+    public bool VerifyHash() => Buffer is not null && Matches(Buffer);
 
-        byte[] actualHash = SHA1.HashData(Buffer);
-
-        return actualHash.SequenceEqual(ExpectedHash);
-    }
+    // Uses only what never changes, so any thread can ask
+    public bool Matches(ReadOnlySpan<byte> data) =>
+        data.Length == Size && SHA1.HashData(data).AsSpan().SequenceEqual(ExpectedHash);
 
     public void Reset()
     {
@@ -220,20 +216,14 @@ public class PieceManager
         if (HasAllPieces) _spareBuffers.Clear();
     }
 
-    // A piece an earlier run left on disk: ours if its bytes match its hash, missing otherwise. Only at startup, before
-    // any block is requested.
-    public bool TryRestorePiece(int pieceIndex, ReadOnlySpan<byte> data)
+    // A piece an earlier run left on disk, and whose bytes match. Only at startup, before any block is requested.
+    public void Restore(int pieceIndex)
     {
         if (Has(pieceIndex))
             throw new InvalidOperationException($"Piece {pieceIndex} was restored twice.");
 
-        var piece = _pieces[pieceIndex];
-        if (data.Length != piece.Size || !SHA1.HashData(data).AsSpan().SequenceEqual(piece.ExpectedHash))
-            return false;
-
         _states[pieceIndex] = PieceState.Have;
         _haveCount++;
-        return true;
     }
 
     [Conditional("DEBUG")]

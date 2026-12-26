@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.ExceptionServices;
@@ -83,25 +84,36 @@ public partial class TorrentHandle
         _eventLoop = Task.Run(RunEventLoopAsync);
     }
 
+    // Enough to keep up with a fast disk. Each one holds a piece in memory.
+    private const int CheckWorkers = 4;
+
     // What an earlier run left on disk counts as ours once its hash matches: we neither download it again nor report it
-    // as left. Pieces lie in the file in order, so the first one the file does not hold whole ends the check.
+    // as left. Pieces lie in the file in order, so only the last one it holds can be cut short.
     private async Task RestorePiecesAsync(CancellationToken stopping)
     {
         var fileLength = _storage.ExistingLength();
-        var restored = 0;
-        var buffer = new byte[Math.Min(_torrent.PieceLength, fileLength)];
-        for (var i = 0; i < _torrent.PieceCount; i++)
+        var wholePieces = fileLength >= _torrent.TotalSize
+            ? _torrent.PieceCount
+            : (int)(fileLength / _torrent.PieceLength);
+        var intact = new bool[wholePieces];
+
+        // The workers only read and hash: what we have changes below, from the loop as always
+        var workers = new ParallelOptions { MaxDegreeOfParallelism = CheckWorkers, CancellationToken = stopping };
+        await Parallel.ForEachAsync(Enumerable.Range(0, wholePieces), workers, async (i, cancellation) =>
         {
-            var size = (int)_pieceManager.GetPiece(i).Size;
-            if (i * _torrent.PieceLength + size > fileLength)
-                break;
-            await _storage.ReadBlockAsync(i, 0, buffer.AsMemory(0, size), stopping);
-            if (_pieceManager.TryRestorePiece(i, buffer.AsSpan(0, size)))
-                restored++;
-        }
+            var piece = _pieceManager.GetPiece(i);
+            using var buffer = MemoryPool<byte>.Shared.Rent((int)piece.Size);
+            var data = buffer.Memory[..(int)piece.Size];
+            await _storage.ReadBlockAsync(i, 0, data, cancellation);
+            intact[i] = piece.Matches(data.Span);
+        });
+
+        for (var i = 0; i < wholePieces; i++)
+            if (intact[i])
+                _pieceManager.Restore(i);
 
         if (fileLength > 0)
-            Log.PiecesRestored(_logger, restored, _torrent.PieceCount, DownloadPath);
+            Log.PiecesRestored(_logger, intact.Count(found => found), _torrent.PieceCount, DownloadPath);
     }
 
     internal async Task StopAsync()

@@ -4,10 +4,12 @@ namespace Fiumara.Core.Storage;
 
 // Where verified pieces end up on disk. Currently a single file, where piece i starts at i * pieceLength;
 // multi-file torrents will map a piece onto the files it spans here, without the rest of the library noticing.
-// Used only from the event loop.
+// Used only from the event loop, except that several pieces can be read at once.
 internal sealed class PieceStorage(string path, long pieceLength) : IDisposable
 {
-    private SafeFileHandle? _handle;
+    // Lazy because several reads can be the first at once, and only one of them may open the file
+    private readonly Lazy<SafeFileHandle> _handle = new(() => File.OpenHandle(path, FileMode.OpenOrCreate,
+        FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.Asynchronous));
     private bool _disposed;
 
     // The file is opened at the first write or read, so that building a TorrentHandle touches nothing on disk
@@ -49,13 +51,12 @@ internal sealed class PieceStorage(string path, long pieceLength) : IDisposable
         return File.Exists(path) ? new FileInfo(path).Length : 0;
     }
 
-    private SafeFileHandle Handle => _handle ??= File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-        FileShare.ReadWrite, FileOptions.Asynchronous);
+    private SafeFileHandle Handle => _handle.Value;
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        _handle?.Dispose();
+        if (_handle.IsValueCreated) _handle.Value.Dispose();
     }
 }
