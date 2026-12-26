@@ -4,10 +4,12 @@ namespace Fiumara.Core.Storage;
 
 // Where verified pieces end up on disk. A piece can cover several files, and only this class knows it.
 // Used only from the event loop.
-internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLength) : IDisposable
+internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLength, int maxOpenFiles = 40)
+    : IDisposable
 {
     private readonly FileMap _map = new(files.Select(f => f.Length));
-    private readonly SafeFileHandle?[] _handles = new SafeFileHandle?[files.Count];
+    // The one unused for longest comes first
+    private readonly OrderedDictionary<int, SafeFileHandle> _open = [];
     private bool _disposed;
 
     // A file is opened at the first write or read, so that building a TorrentHandle touches nothing on disk
@@ -78,19 +80,35 @@ internal sealed class PieceStorage(IReadOnlyList<StoredFile> files, long pieceLe
 
     private SafeFileHandle OpenToWrite(int file)
     {
-        if (_handles[file] is null)
+        if (!_open.ContainsKey(file))
             Directory.CreateDirectory(Path.GetDirectoryName(files[file].FullPath)!);
         return Open(file, FileMode.OpenOrCreate);
     }
 
-    private SafeFileHandle Open(int file, FileMode mode) => _handles[file] ??= File.OpenHandle(files[file].FullPath,
-        mode, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.Asynchronous);
+    // The system limits how many files we can have open, and every connection counts as one
+    private SafeFileHandle Open(int file, FileMode mode)
+    {
+        if (!_open.Remove(file, out var handle))
+        {
+            if (_open.Count == maxOpenFiles)
+            {
+                _open.GetAt(0).Value.Dispose();
+                _open.RemoveAt(0);
+            }
+
+            handle = File.OpenHandle(files[file].FullPath, mode, FileAccess.ReadWrite, FileShare.ReadWrite,
+                FileOptions.Asynchronous);
+        }
+
+        _open.Add(file, handle);
+        return handle;
+    }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var handle in _handles)
-            handle?.Dispose();
+        foreach (var handle in _open.Values)
+            handle.Dispose();
     }
 }
