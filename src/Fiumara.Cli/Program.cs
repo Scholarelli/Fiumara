@@ -13,13 +13,15 @@ class Program
             return 1;
         }
 
-        var bytes = File.ReadAllBytes(args[0]).AsSpan();
-
-        var parser = new Fiumara.Core.TorrentParser();
-        var torrent = parser.Parse(bytes)!;
-        if (torrent is not {} parsed)
+        TorrentInfo parsed;
+        try
         {
-            Console.Error.WriteLine("Failed to parse torrent file.");
+            parsed = new TorrentParser().Parse(File.ReadAllBytes(args[0]))
+                     ?? throw new InvalidDataException("It has no tracker that we can ask.");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Could not read {args[0]}: {ex.Message}");
             return 1;
         }
 

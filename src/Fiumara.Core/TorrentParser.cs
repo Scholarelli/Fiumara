@@ -6,8 +6,13 @@ using BencodeNET.Torrents;
 
 
 // Path is inside the folder of the torrent. Padding (BEP 47) is no real file, only zeros that fill up a piece.
-public readonly record struct TorrentFile(string Path, long Length, bool IsPadding = false);
+public readonly record struct TorrentFile(string Path, long Length, bool IsPadding = false)
+{
+    // Only in version 2, and only when the file is not empty
+    internal HashTree? Hashes { get; init; }
+}
 
+// Pieces has the SHA-1 of every piece, and is empty in version 2, where each file has hashes of its own
 public readonly record struct TorrentInfo(
     string Name,
     IReadOnlyList<Uri> AnnounceList,
@@ -27,6 +32,7 @@ public class TorrentParser
     private static readonly BencodeParser Parser = new();
 
 
+    // Null when there is no tracker to ask. Throws when the torrent makes no sense.
     public TorrentInfo? Parse(ReadOnlySpan<byte> data)
     {
         var bytes = data.ToArray();
@@ -47,6 +53,9 @@ public class TorrentParser
         }
 
         if (announceUris.Count == 0) return null;
+
+        if (result.FileMode is TorrentFileMode.Unknown)
+            return Version2.Read(Parser.Parse<BDictionary>(bytes), bytes, announceUris);
 
         return new TorrentInfo(
             result.DisplayName,

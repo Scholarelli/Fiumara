@@ -34,7 +34,7 @@ public enum BlockOutcome
 
 public class Piece
 {
-    private const int BlockSize = 16 * 1024;
+    internal const int BlockSize = 16 * 1024;
 
     private static readonly byte[] Zeros = new byte[BlockSize];
 
@@ -42,7 +42,11 @@ public class Piece
     // Without the padding at the end: we know it is all zeros, so nobody has to send it to us
     public long Size { get; }
     public long Padding { get; }
-    private readonly byte[] _sha1;
+
+    // Its own hash in version 1, its place in the tree of its file in version 2
+    private readonly byte[]? _sha1;
+    private readonly HashTree? _tree;
+    private readonly int _indexInFile;
 
     // Only while the piece is in progress: from its first request until it is on disk
     public Block[] Blocks { get; private set; } = [];
@@ -50,12 +54,12 @@ public class Piece
     public bool InProgress => Buffer is not null;
     public ReadOnlyMemory<byte> Data => Buffer.AsMemory(0, (int)Size);
 
-    public Piece(int index, long size, long padding, byte[] sha1)
+    internal Piece(int index, long size, long padding, byte[]? sha1, HashTree? tree, int indexInFile)
     {
         Index = index;
         Size = size;
         Padding = padding;
-        _sha1 = sha1;
+        (_sha1, _tree, _indexInFile) = (sha1, tree, indexInFile);
     }
 
     // The buffer can be longer than the piece
@@ -99,7 +103,9 @@ public class Piece
 
     public bool VerifyHash() => InProgress && Matches(Data.Span);
 
-    public bool Matches(ReadOnlySpan<byte> data)
+    public bool Matches(ReadOnlySpan<byte> data) => _tree?.Matches(_indexInFile, data) ?? MatchesSha1(data);
+
+    private bool MatchesSha1(ReadOnlySpan<byte> data)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
         hash.AppendData(data);
@@ -149,27 +155,29 @@ public class PieceManager
     private static Piece[] CreatePieces(TorrentInfo torrent)
     {
         var length = torrent.PieceLength;
-        // Where the real data of each piece ends: what follows is padding
-        var sizes = new long[torrent.PieceCount];
+        // Where the real data of each piece ends, since what follows is padding, and its place in its file
+        var places = new (long Size, HashTree? Tree, int InFile)[torrent.PieceCount];
         long start = 0;
         foreach (var file in torrent.Files)
         {
             var end = start + file.Length;
-            if (!file.IsPadding)
-                for (var i = (int)(start / length); i * length < end; i++)
-                    sizes[i] = Math.Min(length, end - i * length);
+            var first = (int)(start / length);
+            if (file is { IsPadding: false, Length: > 0 })
+                for (var i = first; i * length < end; i++)
+                    places[i] = (Math.Min(length, end - i * length), file.Hashes, i - first);
             start = end;
         }
 
         var hashes = torrent.Pieces.ToArray();
         return
         [
-            .. sizes.Select((size, i) =>
+            .. places.Select((place, i) =>
             {
                 var full = Math.Min(length, torrent.TotalSize - i * length);
                 // A piece of padding only is downloaded like the others
-                if (size == 0) size = full;
-                return new Piece(i, size, full - size, hashes[(i * 20)..((i + 1) * 20)]);
+                var size = place.Size > 0 ? place.Size : full;
+                return new Piece(i, size, full - size, hashes.Length > 0 ? hashes[(i * 20)..((i + 1) * 20)] : null,
+                    place.Tree, place.InFile);
             })
         ];
     }
