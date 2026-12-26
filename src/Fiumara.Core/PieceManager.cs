@@ -255,8 +255,13 @@ public class PieceManager
                 return piece;
         }
 
-        return PickRarest(peerHas);
+        // The first piece gives us something to trade, and few peers could help us with the rarest
+        return _haveCount == 0 ? PickAny(peerHas) : PickRarest(peerHas);
     }
+
+    // On its own because of the lambda: next to the rest, it would be a new object for every block
+    private Piece? PickAny(bool[] peerHas) =>
+        _pieces.Where(p => !p.InProgress && peerHas[p.Index]).Shuffle().FirstOrDefault();
 
     // Among how many of the rarest pieces we choose, so that not every client goes for the same one
     private const int RarestCandidates = 10;
