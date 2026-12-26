@@ -322,8 +322,22 @@ internal partial class PeerSwarm
             return;
 
         state.PeerInterested = interested;
-        if (interested)
-            state.WaitingSince = _timeProvider.GetTimestamp();
+        if (!interested)
+            return;
+
+        state.WaitingSince = _timeProvider.GetTimestamp();
+        FillFreeSlots();
+    }
+
+    // Between two rechokes, without choking anybody: the next one still decides who keeps the slot
+    private void FillFreeSlots()
+    {
+        var free = _options.UnchokeSlots - _activePeers.Values.Count(state => !state.AmChoking);
+        var waiting = _activePeers
+            .Where(peer => peer.Value is { PeerInterested: true, AmChoking: true, IsSnubbed: false })
+            .OrderBy(peer => peer.Value.WaitingSince);
+        foreach (var (peer, state) in waiting.Take(free))
+            SetChoking(peer, state, choking: false);
     }
 
     public void RechokeIfDue(bool seeding)
