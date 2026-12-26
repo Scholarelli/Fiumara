@@ -19,7 +19,8 @@ Give it some time, let it grow.
 - Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
 - Endgame: once every block still missing has been requested, the peers with room for more requests are asked for those
   blocks too, the ones asked from the fewest peers first. The first answer cancels the other requests, so one slow peer
-  does not hold up the end of a download.
+  does not hold up the end of a download. In version 2 a wrong block cancels nothing, since we know at once that it is
+  wrong.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.

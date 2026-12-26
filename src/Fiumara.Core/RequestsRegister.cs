@@ -60,6 +60,10 @@ public class RequestsRegister
     public bool IsPendingFrom(Block block, PeerConnection peer) =>
         _requests.TryGetValue(block, out var requests) && IsPendingFrom(requests, peer);
 
+    // Also when its request has expired
+    public bool WasAskedFrom(Block block, PeerConnection peer) =>
+        _requests.TryGetValue(block, out var requests) && IndexOf(requests, peer) >= 0;
+
     public int CountPending(Block block)
     {
         var count = 0;

@@ -376,20 +376,24 @@ public class PieceManager
 
         // Only a peer we asked closes the block's requests, even with a late answer: nothing else touches the piece
         var block = piece.BlockAt(offset);
-        if (!_requests.TryRemove(block, sender, out var others)) return BlockOutcome.Unrequested;
-        foreach (var other in others)
-            _cancels.Add((other, new BlockRequest(pieceIndex, offset, data.Length)));
+        if (!_requests.WasAskedFrom(block, sender)) return BlockOutcome.Unrequested;
 
         // Requests exist only for missing blocks
         if (block.State == State.Completed)
             throw new InvalidOperationException(
                 $"Block at offset {offset} of piece {pieceIndex} was requested while completed.");
 
+        // The block is still missing: the other peers asked for it go on
         if (piece.BlockHashes?.Refute(offset, data) == true)
         {
+            ReleasePeerRequests(sender);
             _liars.Add(sender);
             return BlockOutcome.BlockCorrupted;
         }
+
+        _requests.TryRemove(block, sender, out var others);
+        foreach (var other in others)
+            _cancels.Add((other, new BlockRequest(pieceIndex, offset, data.Length)));
 
         piece.SaveBlock(block, data, sender);
         if (!piece.IsComplete()) return BlockOutcome.Stored;
