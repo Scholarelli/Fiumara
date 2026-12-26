@@ -9,8 +9,9 @@ Give it some time, let it grow.
 - One event loop per torrent owns all the state with actors talking to it through events.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
-- Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
-- Endgame: once every block still missing has been requested, the peers with room for more requests are asked for those
+- Picks partial pieces first, then one of the ten rarest. It keeps as many requests on the way to each peer as the peer
+  answers in about a second, so a fast one is never left waiting and a slow one holds few blocks.
+- Endgame: once every block still missing has been requested, the peers with few requests left are asked for those
   blocks too, the ones asked from the fewest peers first. The first answer cancels the other requests, so one slow peer
   does not hold up the end of a download.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
@@ -20,8 +21,8 @@ Give it some time, let it grow.
 - Finds the peers that send wrong data. The hash of a piece that fails does not say whose block was wrong, so the
   piece is then asked from one peer at a time: a peer that sent all of a failed piece is a liar, and so is one whose
   block differs from the piece once it passes. A liar is banned, even if it has left in the meantime.
-- Resumes after a restart: at startup it hash-checks the pieces an earlier run left in the file and keeps those that
-  match, so a complete file makes it a seeder from the start.
+- Resumes after a restart: at startup it hash-checks the pieces an earlier run left in the file, four at a time, and
+  keeps those that match, so a complete file makes it a seeder from the start.
 - Announces to the tracker from the event loop: `started`, then again at the interval the tracker gives, `completed`
   as soon as the download ends and `stopped` at shutdown (waiting at most 5 seconds for it). Each announce reports what
   it uploaded and verified during this run, and what is left. A tracker that fails or refuses it is asked again every
