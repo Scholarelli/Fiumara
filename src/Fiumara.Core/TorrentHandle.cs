@@ -287,6 +287,14 @@ public partial class TorrentHandle
         }
         Log.BlockReceived(_logger, b.Peer.Endpoint, b.PieceIndex, b.Offset, b.Length, outcome);
 
+        // Before the write to disk: the sooner they leave, the fewer blocks arrive twice
+        var cancels = _pieceManager.TakeCancels();
+        foreach (var (peer, request) in cancels)
+        {
+            peer.CancelBlock(request.PieceIndex, request.Offset, request.Length);
+            Log.RequestCancelled(_logger, peer.Endpoint, request.PieceIndex, request.Offset);
+        }
+
         switch (outcome)
         {
             case BlockOutcome.PieceVerified:
@@ -319,6 +327,11 @@ public partial class TorrentHandle
         }
 
         BanLiars(b.PieceIndex);
+
+        // Their pipelines have room again
+        foreach (var (peer, _) in cancels)
+            if (_swarm.TryGetState(peer, out var state))
+                FillPeerPipeline(peer, state);
     }
 
     private void BanLiars(int pieceIndex)
@@ -586,10 +599,14 @@ public partial class TorrentHandle
         [LoggerMessage(1024, LogLevel.Warning, "No tracker answered: asking them again in {RetryInterval}.")]
         public static partial void NoTrackerAnswered(ILogger logger, TimeSpan retryInterval);
 
-        [LoggerMessage(1025, LogLevel.Trace, "Peer {Endpoint} gave us the hashes of the blocks of piece {PieceIndex}.")]
+        [LoggerMessage(1025, LogLevel.Trace,
+            "Cancelling the request to peer {Endpoint} for offset {Offset} of piece {PieceIndex}: another peer sent it.")]
+        public static partial void RequestCancelled(ILogger logger, IPEndPoint endpoint, int pieceIndex, int offset);
+
+        [LoggerMessage(1026, LogLevel.Trace, "Peer {Endpoint} gave us the hashes of the blocks of piece {PieceIndex}.")]
         public static partial void HashesReceived(ILogger logger, IPEndPoint endpoint, int pieceIndex);
 
-        [LoggerMessage(1026, LogLevel.Debug, "Peer {Endpoint} refuses to give us hashes: we stop asking it.")]
+        [LoggerMessage(1027, LogLevel.Debug, "Peer {Endpoint} refuses to give us hashes: we stop asking it.")]
         public static partial void HashesRefused(ILogger logger, IPEndPoint endpoint);
     }
 }

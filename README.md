@@ -17,6 +17,9 @@ Give it some time, let it grow.
 - Runs many torrents in one session, which owns what a client has only one of: the port, the peer id and the list of
   the torrents. An error in one torrent leaves the others running, and a torrent can be added or removed at any time.
 - Picks partial pieces first, then the rarest ones, and keeps a small pipeline of requests per peer.
+- Endgame: once every block still missing has been requested, the peers with room for more requests are asked for those
+  blocks too, the ones asked from the fewest peers first. The first answer cancels the other requests, so one slow peer
+  does not hold up the end of a download.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
@@ -111,7 +114,7 @@ Give it some time, let it grow.
 ### Maybe: protocol extensions
 
 - [x] Version 2 (BEP 52): SHA-256, a hash tree for each file, and hybrid torrents.
-- [ ] Endgame mode.
+- [x] Endgame mode.
 - [ ] Fast extension (BEP 6).
 - [ ] Magnet links and metadata exchange (BEP 9, BEP 10). In version 2 the hashes of the pieces must be asked too: a
   magnet link does not lead to them.

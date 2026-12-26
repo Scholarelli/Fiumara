@@ -233,6 +233,9 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     public void RequestBlock(int pieceIndex, int offset, int size) =>
         Send(new PeerMessage.Request(pieceIndex, offset, size));
 
+    public void CancelBlock(int pieceIndex, int offset, int size) =>
+        Send(new PeerMessage.Cancel(pieceIndex, offset, size));
+
     public void SendInterested(bool interested) =>
         Send(interested ? new PeerMessage.Interested() : new PeerMessage.NotInterested());
 
