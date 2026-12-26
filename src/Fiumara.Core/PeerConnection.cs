@@ -17,7 +17,8 @@ public enum DisconnectReason
     Lost,           // nobody gave a reason: the peer or the network closed the connection
     Silent,         // it sent nothing, not even a keep-alive, for too long
     Unreachable,    // the call or the handshake failed
-    Misbehaved,     // it broke the protocol, or sent or asked for blocks that make no sense
+    Misbehaved,     // it broke the protocol, or sent or asked for blocks that make no sense: a bug, for all we know
+    SentWrongData,  // the hash proves it: the only reason for a ban
     Snubbing,       // it left our requests unanswered for too long
     Idle,           // no block went either way for too long: the connection was of no use to either side
     Self,           // the peer was us
@@ -119,7 +120,6 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         {
             var lengthBuffer = new byte[4];
             var blockFrame = new byte[PeerMessageCodec.BlockFrameLength];
-            var receivedAnyMessage = false;
             while (!cancellationToken.IsCancellationRequested && _stream is { CanRead: true })
             {
                 silence.CancelAfter(peerTimeout);
@@ -148,15 +148,6 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                     return;
                 }
 
-                if (decodedMessage is PeerMessage.Bitfield && receivedAnyMessage)
-                {
-                    Log.LateBitfield(_logger, endpoint);
-                    Disconnect(DisconnectReason.Misbehaved);
-                    return;
-                }
-                // Many clients send their extended handshake before the bitfield
-                receivedAnyMessage |= decodedMessage is not PeerMessage.Extended;
-
                 EngineEvent? engineEvent = decodedMessage switch
                 {
                     PeerMessage.Choke => new ChokeStateChanged(this, true),
@@ -164,6 +155,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                     PeerMessage.Interested => new InterestedStateChanged(this, true),
                     PeerMessage.NotInterested => new InterestedStateChanged(this, false),
                     PeerMessage.Have have => OnHave(have.PieceIndex),
+                    // Only the first message can be one (BEP 3), but aria2 sends another instead of many haves
                     PeerMessage.Bitfield bitfield => OnBitfield(bitfield.Bits),
                     PeerMessage.Piece piece =>
                         new BlockReceived(this, piece.PieceIndex, piece.Offset, piece.Block, piece.Length),
@@ -353,9 +345,6 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
         [LoggerMessage(3003, LogLevel.Warning, "Peer {Endpoint} sent a malformed message: {Error} Disconnecting.")]
         public static partial void MalformedMessage(ILogger logger, IPEndPoint endpoint, string error);
-
-        [LoggerMessage(3004, LogLevel.Warning, "Peer {Endpoint} sent a bitfield after other messages. Disconnecting.")]
-        public static partial void LateBitfield(ILogger logger, IPEndPoint endpoint);
 
         [LoggerMessage(3005, LogLevel.Information, "Peer {Endpoint} closed the connection.")]
         public static partial void ClosedByPeer(ILogger logger, IPEndPoint endpoint);

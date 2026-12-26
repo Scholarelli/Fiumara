@@ -21,6 +21,12 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
             return;
         }
 
+        if (!pieces.Has(request.PieceIndex))
+        {
+            Log.RequestForMissingPiece(logger, peer.Endpoint, request.PieceIndex);
+            return;
+        }
+
         if (state.AmChoking)
         {
             Log.RequestWhileChoked(logger, peer.Endpoint, request.PieceIndex, request.Offset);
@@ -65,8 +71,6 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
     {
         if (request.PieceIndex < 0 || request.PieceIndex >= pieces.PieceCount)
             return "there is no such piece";
-        if (!pieces.Has(request.PieceIndex))
-            return "we do not have that piece";
         if (request.Length <= 0 || request.Length > MaxBlockLength)
             return $"a block is 1 to {MaxBlockLength} bytes";
         if (request.Offset < 0 || (long)request.Offset + request.Length > pieces.GetPiece(request.PieceIndex).Size)
@@ -91,5 +95,9 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
         [LoggerMessage(4004, LogLevel.Trace,
             "Sending the block at offset {Offset} of piece {PieceIndex} ({Length} bytes) to peer {Endpoint}.")]
         public static partial void BlockServed(ILogger logger, IPEndPoint endpoint, int pieceIndex, int offset, int length);
+
+        [LoggerMessage(4007, LogLevel.Debug,
+            "Ignoring the request of peer {Endpoint} for piece {PieceIndex}: we do not have it.")]
+        public static partial void RequestForMissingPiece(ILogger logger, IPEndPoint endpoint, int pieceIndex);
     }
 }

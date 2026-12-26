@@ -277,9 +277,6 @@ internal partial class PeerSwarm
     public void OnPeerDisconnected(PeerConnection peer)
     {
         peer.Dispose();
-        // Whichever way it came, a peer that misbehaved comes back neither way
-        if (peer.DisconnectReason == DisconnectReason.Misbehaved)
-            BanAddressOf(peer);
         // Only the peers we called are in the list: one that called us did so from a port of its own, and the one it
         // listens on is not known
         if (TryGetState(peer, out var state) && !state.IsInbound)
@@ -292,14 +289,9 @@ internal partial class PeerSwarm
     // the ban is what keeps it away.
     public void Ban(PeerConnection peer)
     {
-        BanAddressOf(peer);
-        peer.Disconnect(DisconnectReason.Misbehaved);
-    }
-
-    private void BanAddressOf(PeerConnection peer)
-    {
         if (_peerList.Ban(peer.Endpoint))
             Log.PeerBanned(_logger, peer.Endpoint, peer.Endpoint.Address);
+        peer.Disconnect(DisconnectReason.SentWrongData);
     }
 
     // The reason is read here, not carried by the PeerDisconnected event: a peer may close the connection right after
