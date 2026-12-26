@@ -251,6 +251,10 @@ internal partial class PeerSwarm
         var now = _timeProvider.GetTimestamp();
         foreach (var (peer, state) in _activePeers)
         {
+            // It is in line for one of our slots, and has nothing we want: its time starts when it gets the slot
+            if (state is { PeerInterested: true, AmChoking: true, AmInterested: false })
+                state.IdleSince = now;
+
             if (!state.IsAdmitted || _timeProvider.GetElapsedTime(state.IdleSince, now) <= _options.IdleTimeout)
                 continue;
 
