@@ -11,8 +11,10 @@ public record Tick() : EngineEvent;
 internal sealed record StopRequested : EngineEvent;
 internal sealed record TickerFailed(Exception Error) : EngineEvent;
 
-// A peer connected to us and the handshakes are done: the socket is the torrent's to adopt or to close
-internal sealed record PeerArrived(TcpClient Client, IPEndPoint Endpoint, byte[] RemotePeerId) : EngineEvent;
+// A peer connected to us and the handshakes are done: the socket is the torrent's to adopt or to close. A hybrid has
+// two info hashes, and this is the one we agreed on.
+internal sealed record PeerArrived(TcpClient Client, IPEndPoint Endpoint, byte[] RemotePeerId, byte[] InfoHash)
+    : EngineEvent;
 
 // The tracker's answer to an announce, or why there is none
 internal sealed record TrackerAnswered(AnnounceRequest Request, AnnounceResponse Response) : EngineEvent;

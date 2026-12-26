@@ -17,7 +17,8 @@ public partial class TorrentHandle
     private readonly PieceManager _pieceManager;
 
     private readonly TrackerClient _trackerClient;
-    private readonly Announcer _announcer;
+    // One for each info hash: to the trackers, a hybrid is two torrents
+    private readonly IReadOnlyList<(byte[] InfoHash, Announcer Announcer)> _announcers;
 
     // Since the started announce, what the tracker hears: verified pieces only, and the blocks we sent
     private long _bytesDownloaded;
@@ -39,7 +40,8 @@ public partial class TorrentHandle
 
     public TorrentState State => _state;
 
-    internal string InfoHash { get; }
+    internal IReadOnlyList<string> InfoHashes { get; }
+    internal byte[]? InfoHashV2 { get; }
     internal string DownloadPath { get; }
     internal IReadOnlyList<StoredFile> Files { get; }
 
@@ -54,7 +56,8 @@ public partial class TorrentHandle
         FiumaraOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
     {
         _torrent = torrent;
-        InfoHash = Convert.ToHexString([.. torrent.InfoHash]);
+        InfoHashes = [.. torrent.InfoHashes.Select(Convert.ToHexString)];
+        InfoHashV2 = torrent.InfoHashV2?.ToArray();
         DownloadPath = downloadPath;
         Files = StoredFile.Place(torrent, downloadPath);
         _listenPort = listenPort;
@@ -62,11 +65,11 @@ public partial class TorrentHandle
         _logger = loggers.CreateLogger<TorrentHandle>();
         _timeProvider = timeProvider;
 
-        _swarm = new PeerSwarm(_torrent.InfoHash, peerId, _torrent.PieceCount, _eventChannel.Writer, _options, loggers,
-            _timeProvider);
+        _swarm = new PeerSwarm(_torrent, peerId, _eventChannel.Writer, _options, loggers, _timeProvider);
 
         _trackerClient = new TrackerClient(peerId);
-        _announcer = new Announcer(_torrent.AnnounceList, _options.TrackerRetryInterval, _timeProvider);
+        _announcers = [.. _torrent.InfoHashes.Select(infoHash =>
+            (infoHash, new Announcer(_torrent.AnnounceList, _options.TrackerRetryInterval, _timeProvider)))];
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
         _storage = new PieceStorage(Files, _torrent.PieceLength);
@@ -175,18 +178,19 @@ public partial class TorrentHandle
         _swarm.DisconnectAll();
         // The numbers are final as soon as the loop stops, but the peers go first: nothing serves them any more, and they
         // should not wait on the tracker
-        await Task.WhenAll(_announcer.TrackersThatKnowUs.Select(AnnounceStoppedAsync));
+        await Task.WhenAll(_announcers.SelectMany(a =>
+            a.Announcer.TrackersThatKnowUs.Select(tracker => AnnounceStoppedAsync(tracker, a.InfoHash))));
         _storage.Dispose();
     }
 
     // So that the tracker stops handing out our address. One attempt only, and a short one: when it fails, the tracker
     // forgets us anyway after a while.
-    private async Task AnnounceStoppedAsync(Uri tracker)
+    private async Task AnnounceStoppedAsync(Uri tracker, byte[] infoHash)
     {
         using var timeout = new CancellationTokenSource(_options.TrackerStoppedTimeout);
         try
         {
-            await _trackerClient.AnnounceAsync(_torrent, CreateAnnounce(tracker, AnnounceEvent.Stopped), timeout.Token);
+            await _trackerClient.AnnounceAsync(CreateAnnounce(tracker, infoHash, AnnounceEvent.Stopped), timeout.Token);
             Log.StoppedAnnounced(_logger, Describe(tracker));
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
@@ -209,19 +213,23 @@ public partial class TorrentHandle
 
     private void AnnounceIfDue()
     {
-        if (_announcer.TryBegin() is { } due)
-            _ = AnnounceAsync(CreateAnnounce(due.Tracker, due.Event));
+        foreach (var (infoHash, announcer) in _announcers)
+            if (announcer.TryBegin() is { } due)
+                _ = AnnounceAsync(CreateAnnounce(due.Tracker, infoHash, due.Event));
     }
 
-    private AnnounceRequest CreateAnnounce(Uri tracker, AnnounceEvent announceEvent) =>
-        new(tracker, announceEvent, _listenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
+    private Announcer AnnouncerOf(AnnounceRequest request) =>
+        _announcers.Single(a => a.InfoHash == request.InfoHash).Announcer;
+
+    private AnnounceRequest CreateAnnounce(Uri tracker, byte[] infoHash, AnnounceEvent announceEvent) =>
+        new(tracker, infoHash, announceEvent, _listenPort, _bytesUploaded, _bytesDownloaded, _pieceManager.BytesLeft);
 
     // Outside the loop, like every wait on the network: the answer comes back as an event
     private async Task AnnounceAsync(AnnounceRequest request)
     {
         try
         {
-            var response = await _trackerClient.AnnounceAsync(_torrent, request, _stopping.Token);
+            var response = await _trackerClient.AnnounceAsync(request, _stopping.Token);
             _eventChannel.Writer.TryWrite(new TrackerAnswered(request, response));
         }
         catch (Exception) when (_stopping.IsCancellationRequested)
@@ -235,11 +243,11 @@ public partial class TorrentHandle
 
     private void OnTrackerAnswered(TrackerAnswered answered)
     {
-        _announcer.OnAnswered(answered.Response.Interval);
+        AnnouncerOf(answered.Request).OnAnswered(answered.Response.Interval);
         Log.Announced(_logger, Describe(answered.Request.Tracker), Describe(answered.Request.Event),
             answered.Response.Peers.Count, answered.Response.Interval);
         foreach (var endpoint in answered.Response.Peers)
-            _swarm.AddEndpoint(endpoint);
+            _swarm.AddEndpoint(endpoint, answered.Request.InfoHash);
         _swarm.FillOutboundSlots();
         // Completed may be waiting for this answer
         AnnounceIfDue();
@@ -247,9 +255,10 @@ public partial class TorrentHandle
 
     private void OnAnnounceFailed(AnnounceFailed failed)
     {
-        _announcer.OnFailed();
+        var announcer = AnnouncerOf(failed.Request);
+        announcer.OnFailed();
         Log.AnnounceFailed(_logger, Describe(failed.Request.Event), Describe(failed.Request.Tracker), failed.Reason);
-        if (_announcer.AllFailed)
+        if (announcer.AllFailed)
             Log.NoTrackerAnswered(_logger, _options.TrackerRetryInterval);
         AnnounceIfDue();
     }
@@ -290,7 +299,8 @@ public partial class TorrentHandle
                 if (_pieceManager.HasAllPieces)
                 {
                     Log.DownloadComplete(_logger, _torrent.PieceCount, DownloadPath);
-                    _announcer.OnDownloadCompleted();
+                    foreach (var (_, announcer) in _announcers)
+                        announcer.OnDownloadCompleted();
                     AnnounceIfDue();
                 }
                 break;
@@ -337,7 +347,7 @@ public partial class TorrentHandle
                     HandleTick();
                     break;
                 case PeerArrived arrived:
-                    _swarm.AcceptInbound(arrived.Client, arrived.Endpoint, arrived.RemotePeerId);
+                    _swarm.AcceptInbound(arrived.Client, arrived.Endpoint, arrived.RemotePeerId, arrived.InfoHash);
                     break;
                 case TrackerAnswered answered:
                     OnTrackerAnswered(answered);
@@ -487,7 +497,7 @@ public partial class TorrentHandle
 
             peer.RequestBlock(request.PieceIndex, request.Offset, request.Length);
             Log.BlockRequested(_logger, peer.Endpoint, request.PieceIndex, request.Offset, request.Length);
-            if (state.RefusesHashes) continue;
+            if (state.RefusesHashes || !peer.SpeaksVersion2) continue;
             foreach (var hashes in _pieceManager.ReserveHashes(peer, request.PieceIndex))
                 peer.RequestHashes(hashes);
         }

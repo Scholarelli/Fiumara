@@ -13,7 +13,7 @@ namespace Fiumara.Core;
 internal sealed partial class PeerListener(
     IPEndPoint endpoint,
     byte[] peerId,
-    Func<byte[], ChannelWriter<EngineEvent>?> route,
+    Func<byte[], bool, (ChannelWriter<EngineEvent> Torrent, byte[] InfoHash)?> route,
     TimeSpan handshakeTimeout,
     ILogger<PeerListener> logger) : IDisposable
 {
@@ -72,19 +72,20 @@ internal sealed partial class PeerListener(
                 return;
             }
 
-            if (route(infoHash) is not { } torrent)
+            var knowsVersion2 = (PeerMessageCodec.ReservedBits(header) & PeerMessageCodec.KnowsVersion2) != 0;
+            if (route(infoHash, knowsVersion2) is not { } found)
             {
                 Log.UnknownTorrent(logger, remote, Convert.ToHexString(infoHash));
                 client.Dispose();
                 return;
             }
 
-            await stream.WriteAsync(PeerMessageCodec.EncodeHandshake(infoHash, peerId), timeout.Token);
+            await stream.WriteAsync(PeerMessageCodec.EncodeHandshake(found.InfoHash, peerId), timeout.Token);
             var remotePeerId = new byte[PeerMessageCodec.PeerIdLength];
             await stream.ReadExactlyAsync(remotePeerId, timeout.Token);
 
             // From here on the socket belongs to the torrent, unless the torrent has stopped in the meantime
-            if (!torrent.TryWrite(new PeerArrived(client, remote, remotePeerId)))
+            if (!found.Torrent.TryWrite(new PeerArrived(client, remote, remotePeerId, found.InfoHash)))
                 client.Dispose();
         }
         catch (OperationCanceledException) when (!stopping.IsCancellationRequested)

@@ -194,6 +194,12 @@ internal static class PeerMessageCodec
         return bits;
     }
 
+    // BEP 52: a peer that calls with the info hash of version 1 says here that it knows version 2 too
+    internal const ulong KnowsVersion2 = 0x10;
+
+    internal static ulong ReservedBits(ReadOnlySpan<byte> handshake) =>
+        BinaryPrimitives.ReadUInt64BigEndian(handshake[20..]);
+
     internal static byte[] EncodeHandshake(byte[] infoHash, byte[] peerId, ulong reserved = 0)
     {
         if (infoHash.Length != 20)

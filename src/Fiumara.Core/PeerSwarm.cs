@@ -51,7 +51,10 @@ internal partial class PeerSwarm
     private readonly Dictionary<PeerConnection, PeerState> _activePeers = new(ReferenceEqualityComparer.Instance);
     private readonly ISwarmOptions _options;
     private readonly ChannelWriter<EngineEvent> _eventChannel;
-    private readonly IReadOnlyList<byte> _infoHash;
+    private readonly byte[] _infoHash;
+    private readonly byte[]? _infoHashV2;
+    // The addresses that a tracker gave us for the info hash of version 2
+    private readonly HashSet<IPEndPoint> _version2Peers = [];
     private readonly int _pieceCount;
     private readonly ILoggerFactory _loggers;
     private readonly ILogger<PeerSwarm> _logger;
@@ -61,8 +64,8 @@ internal partial class PeerSwarm
     private PeerConnection? _optimistic;
 
 
-    internal PeerSwarm(IReadOnlyList<byte> infoHash, string peerId, int pieceCount, ChannelWriter<EngineEvent> events,
-        ISwarmOptions options, ILoggerFactory loggers, TimeProvider timeProvider)
+    internal PeerSwarm(TorrentInfo torrent, string peerId, ChannelWriter<EngineEvent> events, ISwarmOptions options,
+        ILoggerFactory loggers, TimeProvider timeProvider)
     {
         _peerId = peerId;
         _peerIdBytes = Encoding.ASCII.GetBytes(peerId);
@@ -70,8 +73,9 @@ internal partial class PeerSwarm
         _loggers = loggers;
         _logger = loggers.CreateLogger<PeerSwarm>();
         _eventChannel = events;
-        _infoHash = infoHash;
-        _pieceCount = pieceCount;
+        _infoHash = [.. torrent.InfoHash];
+        _infoHashV2 = torrent.InfoHashV2?.ToArray();
+        _pieceCount = torrent.PieceCount;
         _timeProvider = timeProvider;
         _peerList = new PeerList(timeProvider);
     }
@@ -91,7 +95,16 @@ internal partial class PeerSwarm
             Log.PeerNotFound(_logger, connection.Endpoint);
     }
 
-    public void AddEndpoint(IPEndPoint endpoint) => _peerList.Add(endpoint);
+    public void AddEndpoint(IPEndPoint endpoint, IReadOnlyList<byte> infoHash)
+    {
+        if (_infoHashV2 is not null && infoHash.SequenceEqual(_infoHashV2))
+            _version2Peers.Add(endpoint);
+        _peerList.Add(endpoint);
+    }
+
+    private PeerConnection CreateConnection(IPEndPoint endpoint, byte[] infoHash) =>
+        new(endpoint, infoHash, _peerId, _eventChannel, _pieceCount, _options.PeerTimeout,
+            _loggers.CreateLogger<PeerConnection>(), _infoHashV2);
 
     private int OutboundCount => _activePeers.Values.Count(state => !state.IsInbound);
     private int InboundCount => _activePeers.Values.Count(state => state.IsInbound);
@@ -103,8 +116,7 @@ internal partial class PeerSwarm
     {
         while (OutboundCount < _options.MaxOutboundPeers && _peerList.TakeNext() is { } endpoint)
         {
-            var peer = new PeerConnection(endpoint, [.. _infoHash], _peerId, _eventChannel, _pieceCount,
-                _options.PeerTimeout, _loggers.CreateLogger<PeerConnection>());
+            var peer = CreateConnection(endpoint, _version2Peers.Contains(endpoint) ? _infoHashV2! : _infoHash);
             _activePeers.Add(peer, new PeerState(_pieceCount));
 
             _ = SafeConnectAsync(peer, endpoint);
@@ -113,7 +125,7 @@ internal partial class PeerSwarm
 
     // A peer that connected to us, past the handshakes. Past our limit it is refused; otherwise it joins the swarm like
     // the peers we call, and like them it is admitted or refused on its peer id once its PeerConnected comes back
-    public void AcceptInbound(TcpClient client, IPEndPoint endpoint, byte[] remotePeerId)
+    public void AcceptInbound(TcpClient client, IPEndPoint endpoint, byte[] remotePeerId, byte[] infoHash)
     {
         if (_peerList.RefusesCallsFrom(endpoint.Address))
         {
@@ -129,8 +141,7 @@ internal partial class PeerSwarm
             return;
         }
 
-        var peer = new PeerConnection(endpoint, [.. _infoHash], _peerId, _eventChannel, _pieceCount,
-            _options.PeerTimeout, _loggers.CreateLogger<PeerConnection>());
+        var peer = CreateConnection(endpoint, infoHash);
         _activePeers.Add(peer, new PeerState(_pieceCount) { IsInbound = true });
         peer.StartInbound(client, remotePeerId);
     }

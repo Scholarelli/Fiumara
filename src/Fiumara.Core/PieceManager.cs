@@ -44,7 +44,7 @@ public class Piece
     public long Size { get; }
     public long Padding { get; }
 
-    // Its own hash in version 1, its place in the tree of its file in version 2
+    // Its own hash in version 1, its place in the tree of its file in version 2, and both in a hybrid
     private readonly byte[]? _sha1;
     internal HashTree? Tree { get; }
     internal bool StartsTree => Tree is not null && _indexInFile == 0;
@@ -107,7 +107,17 @@ public class Piece
 
     public bool VerifyHash() => InProgress && Matches(Data.Span);
 
-    public bool Matches(ReadOnlySpan<byte> data) => Tree?.Matches(_indexInFile, data) ?? MatchesSha1(data);
+    public bool Matches(ReadOnlySpan<byte> data)
+    {
+        if (Tree is null)
+            return MatchesSha1(data);
+
+        var matches = Tree.Matches(_indexInFile, data);
+        // No data can ever match them both, and the peers are not to blame
+        if (_sha1 is not null && MatchesSha1(data) != matches)
+            throw new InvalidDataException("The two versions in this torrent do not describe the same data.");
+        return matches;
+    }
 
     private bool MatchesSha1(ReadOnlySpan<byte> data)
     {

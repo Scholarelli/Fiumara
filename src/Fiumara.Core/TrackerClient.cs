@@ -15,8 +15,8 @@ public enum AnnounceEvent
 }
 
 // Where peers can reach us, and our transfer since the started event: Left is what we still lack, whatever its origin
-public readonly record struct AnnounceRequest(Uri Tracker, AnnounceEvent Event, int Port, long Uploaded,
-    long Downloaded, long Left);
+public readonly record struct AnnounceRequest(Uri Tracker, IReadOnlyList<byte> InfoHash, AnnounceEvent Event, int Port,
+    long Uploaded, long Downloaded, long Left);
 
 // The peers the tracker gives us, and how long it wants us to wait before the next regular announce
 public readonly record struct AnnounceResponse(IReadOnlyList<IPEndPoint> Peers, TimeSpan Interval);
@@ -30,18 +30,17 @@ public class TrackerClient(string PeerId)
     private readonly string _peerid = PeerId;
 
     // Throws when the tracker cannot be reached, refuses the announce or answers something we cannot read
-    public async Task<AnnounceResponse> AnnounceAsync(TorrentInfo torrent, AnnounceRequest request,
+    public async Task<AnnounceResponse> AnnounceAsync(AnnounceRequest request,
         CancellationToken cancellationToken = default)
     {
-        return ParseResponse(await GetTrackerResponseAsync(torrent, request, cancellationToken));
+        return ParseResponse(await GetTrackerResponseAsync(request, cancellationToken));
     }
 
-    private async Task<byte[]> GetTrackerResponseAsync(TorrentInfo parsed, AnnounceRequest request,
-        CancellationToken cancellationToken)
+    private async Task<byte[]> GetTrackerResponseAsync(AnnounceRequest request, CancellationToken cancellationToken)
     {
         var queryParams = new Dictionary<string, string>
         {
-            ["info_hash"] = HttpUtility.UrlEncode(parsed.InfoHash.ToArray()), // Encoded exactly once
+            ["info_hash"] = HttpUtility.UrlEncode(request.InfoHash.ToArray()), // Encoded exactly once
             ["peer_id"] = _peerid,
             ["port"] = request.Port.ToString(),
             ["uploaded"] = request.Uploaded.ToString(),

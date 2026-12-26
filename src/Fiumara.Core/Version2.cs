@@ -19,8 +19,56 @@ internal static class Version2
         var size = files.Sum(f => f.Length);
         if (size == 0)
             throw new InvalidDataException("The torrent has nothing to download.");
-        return new TorrentInfo(Read<BString>(info, "name").ToString(), trackers, files, size, InfoHash(info, bytes),
-            Read<BNumber>(info, "piece length").Value, []);
+        var infoHash = InfoHash(info, bytes);
+        return new TorrentInfo(Read<BString>(info, "name").ToString(), trackers, files, size, infoHash,
+            Read<BNumber>(info, "piece length").Value, []) { InfoHashV2 = infoHash };
+    }
+
+    // Makes a hybrid of a torrent that has both versions, as long as they describe the same files in the same pieces.
+    // Otherwise version 1 goes on alone, as if the other were not there.
+    public static TorrentInfo AddTo(TorrentInfo version1, BDictionary torrent, ReadOnlySpan<byte> bytes)
+    {
+        if (!torrent.Get<BDictionary>("info").ContainsKey("meta version"))
+            return version1;
+
+        TorrentInfo version2;
+        try
+        {
+            version2 = Read(torrent, bytes, version1.AnnounceList);
+        }
+        catch (InvalidDataException)
+        {
+            return version1;
+        }
+
+        var (files, others) = (PlacesOf(version1), PlacesOf(version2));
+        // A file on its own takes its name from the place we download it to
+        if (version1.PieceCount != version2.PieceCount || files.Count != others.Count
+            || files.Zip(others).Any(f => f.First.Start != f.Second.Start || f.First.File.Length != f.Second.File.Length
+                || files.Count > 1 && f.First.File.Path != f.Second.File.Path))
+            return version1;
+
+        var hashes = new Queue<HashTree?>(others.Select(o => o.File.Hashes));
+        return version1 with
+        {
+            Files = [.. version1.Files.Select(f => f.IsPadding ? f : f with { Hashes = hashes.Dequeue() })],
+            InfoHashV2 = version2.InfoHash
+        };
+    }
+
+    // An empty file has no place of its own
+    private static List<(TorrentFile File, long Start)> PlacesOf(TorrentInfo torrent)
+    {
+        var places = new List<(TorrentFile File, long Start)>();
+        long start = 0;
+        foreach (var file in torrent.Files)
+        {
+            if (!file.IsPadding)
+                places.Add((file, file.Length > 0 ? start : 0));
+            start += file.Length;
+        }
+
+        return places;
     }
 
     // Trackers and peers use only the first 20 bytes

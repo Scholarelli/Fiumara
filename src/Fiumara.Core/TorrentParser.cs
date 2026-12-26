@@ -12,7 +12,8 @@ public readonly record struct TorrentFile(string Path, long Length, bool IsPaddi
     internal HashTree? Hashes { get; init; }
 }
 
-// Pieces has the SHA-1 of every piece, and is empty in version 2, where each file has hashes of its own
+// Pieces has the SHA-1 of every piece, and is empty in version 2, where each file has hashes of its own. A hybrid has
+// both, so that the peers of both versions can share it.
 public readonly record struct TorrentInfo(
     string Name,
     IReadOnlyList<Uri> AnnounceList,
@@ -22,6 +23,12 @@ public readonly record struct TorrentInfo(
     long PieceLength,
     IReadOnlyList<byte> Pieces)
 {
+    // The one of version 2, or null. The other one is the same, unless this is a hybrid.
+    public IReadOnlyList<byte>? InfoHashV2 { get; init; }
+
+    internal IReadOnlyList<byte[]> InfoHashes =>
+        InfoHashV2 is null || InfoHashV2.SequenceEqual(InfoHash) ? [[.. InfoHash]] : [[.. InfoHash], [.. InfoHashV2]];
+
     public bool IsSingleFile => Files.Count == 1;
     public int PieceCount => (int)((TotalSize + PieceLength - 1) / PieceLength);
 }
@@ -54,10 +61,11 @@ public class TorrentParser
 
         if (announceUris.Count == 0) return null;
 
+        var content = Parser.Parse<BDictionary>(bytes);
         if (result.FileMode is TorrentFileMode.Unknown)
-            return Version2.Read(Parser.Parse<BDictionary>(bytes), bytes, announceUris);
+            return Version2.Read(content, bytes, announceUris);
 
-        return new TorrentInfo(
+        var version1 = new TorrentInfo(
             result.DisplayName,
             announceUris,
             ReadFiles(result, bytes),
@@ -66,6 +74,7 @@ public class TorrentParser
             result.PieceSize,
             result.Pieces ?? []
         );
+        return Version2.AddTo(version1, content, bytes);
     }
 
     private static IReadOnlyList<TorrentFile> ReadFiles(Torrent torrent, byte[] bytes)

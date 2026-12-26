@@ -74,15 +74,16 @@ public sealed partial class Session : IAsyncDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_stopped, this);
-            if (_torrents.ContainsKey(added.InfoHash))
-                throw new InvalidOperationException($"Torrent {added.InfoHash} is already in the session.");
+            if (added.InfoHashes.FirstOrDefault(_torrents.ContainsKey) is { } known)
+                throw new InvalidOperationException($"Torrent {known} is already in the session.");
             // Whatever the case: on Windows and on most Macs it makes no difference to the file
             var paths = added.Files.Where(f => !f.IsPadding).Select(f => f.FullPath)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (_torrents.Values.Any(t => paths.Overlaps(t.Files.Select(f => f.FullPath))))
                 throw new InvalidOperationException($"Another torrent already writes to {added.DownloadPath}.");
 
-            _torrents.Add(added.InfoHash, added);
+            foreach (var infoHash in added.InfoHashes)
+                _torrents.Add(infoHash, added);
             added.Start();
         }
 
@@ -94,16 +95,19 @@ public sealed partial class Session : IAsyncDisposable
         await torrent.StopAsync();
 
         lock (_gate)
-            // Not the one that may have taken its place, if this one was removed before
-            if (_torrents.GetValueOrDefault(torrent.InfoHash) == torrent)
-                _torrents.Remove(torrent.InfoHash);
+            foreach (var infoHash in torrent.InfoHashes)
+                // Not the one that may have taken its place, if this one was removed before
+                if (_torrents.GetValueOrDefault(infoHash) == torrent)
+                    _torrents.Remove(infoHash);
     }
 
-    // The torrent a caller asks for, or null when it is not running here
-    private ChannelWriter<EngineEvent>? Route(byte[] infoHash)
+    // The torrent a caller asks for and the info hash to answer with, or null when it is not running here
+    private (ChannelWriter<EngineEvent> Torrent, byte[] InfoHash)? Route(byte[] infoHash, bool knowsVersion2)
     {
         lock (_gate)
-            return _torrents.GetValueOrDefault(Convert.ToHexString(infoHash))?.Arrivals;
+            return _torrents.GetValueOrDefault(Convert.ToHexString(infoHash)) is { Arrivals: { } arrivals } torrent
+                ? (arrivals, knowsVersion2 && torrent.InfoHashV2 is { } better ? better : infoHash)
+                : null;
     }
 
     public async Task StopAsync()
@@ -112,7 +116,7 @@ public sealed partial class Session : IAsyncDisposable
         lock (_gate)
         {
             _stopped = true;
-            torrents = [.. _torrents.Values];
+            torrents = [.. _torrents.Values.Distinct()];
         }
 
         // First thing first so that no new peer connections are accepted while torrent is stopping

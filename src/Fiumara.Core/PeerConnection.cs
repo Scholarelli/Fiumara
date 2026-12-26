@@ -24,9 +24,17 @@ public enum DisconnectReason
     DuplicatePeerId // the peer is already connected through another address
 }
 
-public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string peerId, ChannelWriter<EngineEvent> engineChannel, int piecesCount, TimeSpan peerTimeout, ILogger<PeerConnection> logger) : IDisposable
+// The second info hash is the one of version 2, for a torrent that has it
+public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string peerId,
+    ChannelWriter<EngineEvent> engineChannel, int piecesCount, TimeSpan peerTimeout, ILogger<PeerConnection> logger,
+    byte[]? infoHashV2 = null) : IDisposable
 {
     public IPEndPoint Endpoint => endpoint;
+
+    // Settled once the peer is connected
+    public bool SpeaksVersion2 { get; private set; } =
+        infoHashV2 is not null && infoHash.AsSpan().SequenceEqual(infoHashV2);
+
     private TcpClient? _tcpClient;
     private NetworkStream?_stream;
     private CancellationTokenSource? _cts;
@@ -92,16 +100,20 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
     private async Task<byte[]> PerformHandshakeAsync(CancellationToken cancellationToken)
     {
-        await _stream!.WriteAsync(PeerMessageCodec.EncodeHandshake(infoHash, Encoding.ASCII.GetBytes(peerId)),
-            cancellationToken);
+        var reserved = infoHashV2 is null || SpeaksVersion2 ? 0 : PeerMessageCodec.KnowsVersion2;
+        await _stream!.WriteAsync(
+            PeerMessageCodec.EncodeHandshake(infoHash, Encoding.ASCII.GetBytes(peerId), reserved), cancellationToken);
 
         var responseBuffer = new byte[PeerMessageCodec.HandshakeLength];
         await _stream.ReadExactlyAsync(responseBuffer, cancellationToken);
 
-        if (!PeerMessageCodec.TryDecodeHandshake(responseBuffer, infoHash, out var remotePeerId, out var error))
+        // A peer that knows version 2 as well may answer with that info hash
+        SpeaksVersion2 = PeerMessageCodec.TryDecodeHandshake(responseBuffer, infoHashV2, out var remotePeerId, out _);
+        if (!SpeaksVersion2
+            && !PeerMessageCodec.TryDecodeHandshake(responseBuffer, infoHash, out remotePeerId, out var error))
             throw new InvalidDataException($"Invalid handshake from peer: {error}");
 
-        return remotePeerId;
+        return remotePeerId!;
     }
 
     private async Task ReceiveMessageAsync(CancellationToken cancellationToken)
