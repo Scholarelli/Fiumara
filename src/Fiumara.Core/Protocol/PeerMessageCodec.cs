@@ -31,6 +31,7 @@ internal static class PeerMessageCodec
     private const byte RequestId = 6;
     private const byte PieceId = 7;
     private const byte CancelId = 8;
+    private const byte ExtendedId = 20;
 
     private static readonly Dictionary<byte, int> FixedPayloadLength = new()
     {
@@ -56,6 +57,7 @@ internal static class PeerMessageCodec
                 Frame(output, PieceId, [m.PieceIndex, m.Offset], m.Block.Memory.Span[..m.Length]);
                 break;
             case PeerMessage.Cancel m: Frame(output, CancelId, [m.PieceIndex, m.Offset, m.Length]); break;
+            case PeerMessage.Extended m: Frame(output, ExtendedId, [], [m.Id, .. m.Payload]); break;
             default: throw new ArgumentException($"{message.GetType().Name} cannot be encoded.", nameof(message));
         }
     }
@@ -89,6 +91,12 @@ internal static class PeerMessageCodec
             return false;
         }
 
+        if (id == ExtendedId && payload.IsEmpty)
+        {
+            error = "Extended message without an id of its own.";
+            return false;
+        }
+
         // Protocol integers are unsigned: one that does not fit an int is malformed
         int fields = id switch { HaveId => 1, PieceId => 2, RequestId or CancelId => 3, _ => 0 };
         for (int i = 0; i < fields; i++)
@@ -112,6 +120,7 @@ internal static class PeerMessageCodec
             PieceId => new PeerMessage.Piece(ReadField(payload, 0), ReadField(payload, 1), Rent(payload[8..]),
                 payload.Length - 8),
             CancelId => new PeerMessage.Cancel(ReadField(payload, 0), ReadField(payload, 1), ReadField(payload, 2)),
+            ExtendedId => new PeerMessage.Extended(payload[0], payload[1..].ToArray()),
             _ => new PeerMessage.Unknown(id)
         };
         return true;
@@ -169,6 +178,12 @@ internal static class PeerMessageCodec
 
         return bits;
     }
+
+    // BEP 10: the peer understands the extended messages
+    internal const ulong KnowsExtensions = 1 << 20;
+
+    internal static ulong ReservedBits(ReadOnlySpan<byte> handshake) =>
+        BinaryPrimitives.ReadUInt64BigEndian(handshake[20..]);
 
     internal static byte[] EncodeHandshake(byte[] infoHash, byte[] peerId, ulong reserved = 0)
     {

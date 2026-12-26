@@ -27,6 +27,10 @@ public enum DisconnectReason
 public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string peerId, ChannelWriter<EngineEvent> engineChannel, int piecesCount, TimeSpan peerTimeout, ILogger<PeerConnection> logger) : IDisposable
 {
     public IPEndPoint Endpoint => endpoint;
+
+    // Settled once the peer is connected
+    public bool KnowsExtensions { get; private set; }
+
     private TcpClient? _tcpClient;
     private NetworkStream?_stream;
     private CancellationTokenSource? _cts;
@@ -69,8 +73,9 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     }
 
     // A connection the peer opened: the listener has already exchanged the handshakes on it
-    public void StartInbound(TcpClient client, byte[] remotePeerId)
+    public void StartInbound(TcpClient client, byte[] remotePeerId, bool knowsExtensions)
     {
+        KnowsExtensions = knowsExtensions;
         _cts = new CancellationTokenSource();
         _tcpClient = client;
         _stream = client.GetStream();
@@ -92,7 +97,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
     private async Task<byte[]> PerformHandshakeAsync(CancellationToken cancellationToken)
     {
-        await _stream!.WriteAsync(PeerMessageCodec.EncodeHandshake(infoHash, Encoding.ASCII.GetBytes(peerId)),
+        await _stream!.WriteAsync(
+            PeerMessageCodec.EncodeHandshake(infoHash, Encoding.ASCII.GetBytes(peerId), PeerMessageCodec.KnowsExtensions),
             cancellationToken);
 
         var responseBuffer = new byte[PeerMessageCodec.HandshakeLength];
@@ -101,6 +107,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         if (!PeerMessageCodec.TryDecodeHandshake(responseBuffer, infoHash, out var remotePeerId, out var error))
             throw new InvalidDataException($"Invalid handshake from peer: {error}");
 
+        KnowsExtensions = (PeerMessageCodec.ReservedBits(responseBuffer) & PeerMessageCodec.KnowsExtensions) != 0;
         return remotePeerId;
     }
 
@@ -147,7 +154,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                     Disconnect(DisconnectReason.Misbehaved);
                     return;
                 }
-                receivedAnyMessage = true;
+                // Many clients send their extended handshake before the bitfield
+                receivedAnyMessage |= decodedMessage is not PeerMessage.Extended;
 
                 EngineEvent? engineEvent = decodedMessage switch
                 {
@@ -163,7 +171,9 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                         new RequestReceived(this, new BlockRequest(request.PieceIndex, request.Offset, request.Length)),
                     PeerMessage.Cancel cancel =>
                         new CancelReceived(this, new BlockRequest(cancel.PieceIndex, cancel.Offset, cancel.Length)),
-                    PeerMessage.KeepAlive or PeerMessage.Unknown => null,
+                    PeerMessage.Extended { Id: 0 } handshake => OnExtendedHandshake(handshake.Payload),
+                    // We offer no extension yet: nobody has a reason to send us one of its messages
+                    PeerMessage.KeepAlive or PeerMessage.Unknown or PeerMessage.Extended => null,
                     _ => throw new UnreachableException($"Unhandled message {decodedMessage}")
                 };
 
@@ -221,6 +231,17 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
         return new HaveReceived(this, pieceIndex);
     }
+
+    // Not a reason to disconnect: without it we only miss the extensions of the peer
+    private ExtendedHandshakeReceived? OnExtendedHandshake(byte[] payload)
+    {
+        if (ExtendedHandshake.TryDecode(payload, out var handshake))
+            return new ExtendedHandshakeReceived(this, handshake);
+
+        Log.InvalidExtendedHandshake(_logger, endpoint);
+        return null;
+    }
+
     public void SendHave(int pieceIndex) => Send(new PeerMessage.Have(pieceIndex));
 
     public void RequestBlock(int pieceIndex, int offset, int size) =>
@@ -235,6 +256,9 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
     public void SendChoke(bool choke) => Send(choke ? new PeerMessage.Choke() : new PeerMessage.Unchoke());
 
     public void SendBitfield(bool[] pieces) => Send(new PeerMessage.Bitfield(PeerMessageCodec.PackBitfield(pieces)));
+
+    internal void SendExtendedHandshake(ExtendedHandshake handshake) =>
+        Send(new PeerMessage.Extended(0, handshake.Encode()));
 
     // The write loop gives the block back
     public void SendPiece(int pieceIndex, int offset, IMemoryOwner<byte> block, int length) =>
@@ -357,5 +381,8 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
         [LoggerMessage(3012, LogLevel.Information, "Peer {Endpoint} sent nothing for {Timeout}. Disconnecting.")]
         public static partial void Silent(ILogger logger, IPEndPoint endpoint, TimeSpan timeout);
+
+        [LoggerMessage(3013, LogLevel.Debug, "Ignoring the extended handshake of peer {Endpoint}: we cannot read it.")]
+        public static partial void InvalidExtendedHandshake(ILogger logger, IPEndPoint endpoint);
     }
 }

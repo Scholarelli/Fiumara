@@ -18,6 +18,9 @@ internal abstract record PeerMessage
     internal sealed record Piece(int PieceIndex, int Offset, IMemoryOwner<byte> Block, int Length) : PeerMessage;
     internal sealed record Cancel(int PieceIndex, int Offset, int Length) : PeerMessage;
 
+    // BEP 10: id 0 is the extended handshake, the others are what the receiver chose in its own
+    internal sealed record Extended(byte Id, byte[] Payload) : PeerMessage;
+
     // An id this client does not implement (e.g. extensions it never announced)
     internal sealed record Unknown(byte Id) : PeerMessage;
 }
