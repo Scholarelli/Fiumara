@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
-using BencodeNET.Torrents;
 
 namespace Fiumara.Core;
 
@@ -37,22 +36,29 @@ public class Piece
 {
     private const int BlockSize = 16 * 1024;
 
+    private static readonly byte[] Zeros = new byte[BlockSize];
+
     public int Index { get; }
+    // Without the padding at the end: we know it is all zeros, so nobody has to send it to us
     public long Size { get; }
-    public byte[] ExpectedHash { get; }
+    public long Padding { get; }
+    private readonly byte[] _sha1;
 
     // Only while the piece is in progress: from its first request until it is on disk
     public Block[] Blocks { get; private set; } = [];
     public byte[]? Buffer {get; private set;}
     public bool InProgress => Buffer is not null;
+    public ReadOnlyMemory<byte> Data => Buffer.AsMemory(0, (int)Size);
 
-    public Piece(int index, long pieceSize, byte[] expectedHash)
+    public Piece(int index, long size, long padding, byte[] sha1)
     {
         Index = index;
-        Size = pieceSize;
-        ExpectedHash = expectedHash;
+        Size = size;
+        Padding = padding;
+        _sha1 = sha1;
     }
 
+    // The buffer can be longer than the piece
     public void Start(byte[] buffer)
     {
         Buffer = buffer;
@@ -91,14 +97,15 @@ public class Piece
         block.Sender = sender;
     }
 
-    public bool VerifyHash()
+    public bool VerifyHash() => InProgress && Matches(Data.Span);
+
+    public bool Matches(ReadOnlySpan<byte> data)
     {
-        if (Buffer == null)
-            return false;
-
-        byte[] actualHash = SHA1.HashData(Buffer);
-
-        return actualHash.SequenceEqual(ExpectedHash);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        hash.AppendData(data);
+        for (var left = Padding; left > 0; left -= Zeros.Length)
+            hash.AppendData(Zeros, 0, (int)Math.Min(left, Zeros.Length));
+        return hash.GetHashAndReset().AsSpan().SequenceEqual(_sha1);
     }
 
     public void Reset()
@@ -113,6 +120,7 @@ public class Piece
 public class PieceManager
 {
     private readonly Piece[] _pieces;
+    private readonly int _bufferSize;
     private readonly RequestsRegister _requests;
     private readonly int[] _availability;
     private readonly PieceState[] _states;
@@ -132,22 +140,38 @@ public class PieceManager
         _requests = requests ?? new RequestsRegister();
         _isFree = b => b.State == State.Missing && !_requests.IsPending(b);
 
-        int totalPieces = torrent.PieceCount;
-        _pieces = new Piece[totalPieces];
-        _availability = new int[totalPieces];
-        _states = new PieceState[totalPieces];
+        _pieces = CreatePieces(torrent);
+        _bufferSize = (int)Math.Min(torrent.PieceLength, torrent.TotalSize);
+        _availability = new int[_pieces.Length];
+        _states = new PieceState[_pieces.Length];
+    }
 
-        ReadOnlySpan<byte> allHashes = torrent.Pieces.ToArray();
-        for (int i = 0; i < totalPieces; i++)
+    private static Piece[] CreatePieces(TorrentInfo torrent)
+    {
+        var length = torrent.PieceLength;
+        // Where the real data of each piece ends: what follows is padding
+        var sizes = new long[torrent.PieceCount];
+        long start = 0;
+        foreach (var file in torrent.Files)
         {
-            byte[] expectedHash = allHashes.Slice(i * 20, 20).ToArray();
-
-            var remainingBytes = torrent.TotalSize - (i * torrent.PieceLength);
-            var actualPieceSize = Math.Min(torrent.PieceLength, remainingBytes);
-            _pieces[i] = new Piece(i,
-                actualPieceSize,
-                expectedHash);
+            var end = start + file.Length;
+            if (!file.IsPadding)
+                for (var i = (int)(start / length); i * length < end; i++)
+                    sizes[i] = Math.Min(length, end - i * length);
+            start = end;
         }
+
+        var hashes = torrent.Pieces.ToArray();
+        return
+        [
+            .. sizes.Select((size, i) =>
+            {
+                var full = Math.Min(length, torrent.TotalSize - i * length);
+                // A piece of padding only is downloaded like the others
+                if (size == 0) size = full;
+                return new Piece(i, size, full - size, hashes[(i * 20)..((i + 1) * 20)]);
+            })
+        ];
     }
 
     public void AddAvailability(bool[] peerHas)
@@ -205,17 +229,14 @@ public class PieceManager
 
     private void Start(Piece piece)
     {
-        var fullSize = piece.Size == _pieces[0].Size;
-        piece.Start(fullSize && _spareBuffers.TryPop(out var spare) ? spare : new byte[piece.Size]);
+        piece.Start(_spareBuffers.TryPop(out var spare) ? spare : new byte[_bufferSize]);
         _inProgress.Add(piece);
     }
 
     private void Finish(Piece piece)
     {
         _inProgress.Remove(piece);
-        var buffer = piece.Finish();
-        // The last piece may be shorter, and then its buffer fits no other
-        if (buffer.Length == _pieces[0].Size) _spareBuffers.Push(buffer);
+        _spareBuffers.Push(piece.Finish());
         if (HasAllPieces) _spareBuffers.Clear();
     }
 
@@ -227,7 +248,7 @@ public class PieceManager
             throw new InvalidOperationException($"Piece {pieceIndex} was restored twice.");
 
         var piece = _pieces[pieceIndex];
-        if (data.Length != piece.Size || !SHA1.HashData(data).AsSpan().SequenceEqual(piece.ExpectedHash))
+        if (!piece.Matches(data))
             return false;
 
         _states[pieceIndex] = PieceState.Have;

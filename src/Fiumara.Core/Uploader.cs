@@ -69,7 +69,9 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
             return "we do not have that piece";
         if (request.Length <= 0 || request.Length > MaxBlockLength)
             return $"a block is 1 to {MaxBlockLength} bytes";
-        if (request.Offset < 0 || (long)request.Offset + request.Length > pieces.GetPiece(request.PieceIndex).Size)
+        // We never ask for the padding, but other clients do
+        var piece = pieces.GetPiece(request.PieceIndex);
+        if (request.Offset < 0 || (long)request.Offset + request.Length > piece.Size + piece.Padding)
             return "the block falls outside the piece";
         return null;
     }

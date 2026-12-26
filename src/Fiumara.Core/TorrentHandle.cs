@@ -283,9 +283,7 @@ public partial class TorrentHandle
             case BlockOutcome.PieceVerified:
                 var piece = _pieceManager.GetPiece(b.PieceIndex);
                 Log.PieceVerified(_logger, piece.Index);
-                var data = piece.Buffer
-                           ?? throw new InvalidOperationException($"Piece {piece.Index} has no buffer to write.");
-                await _storage.WritePieceAsync(piece.Index, data);
+                await _storage.WritePieceAsync(piece.Index, piece.Data);
                 _pieceManager.OnPieceWritten(piece.Index);
                 _bytesDownloaded += piece.Size;
                 _swarm.BroadcastHave(piece.Index);
