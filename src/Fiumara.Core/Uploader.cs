@@ -10,7 +10,8 @@ internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage
 {
     public const int MaxBlockLength = 16 * 1024;
     public const int MaxQueuedRequests = 250;
-    public const int MaxQueuedHashRequests = 64;
+    // A peer that asks for a block in each of many pieces asks for the hashes of each of them too
+    public const int MaxQueuedHashRequests = MaxQueuedRequests;
     public const int MaxMessagesInFlight = 4;
 
     public async Task OnRequestAsync(PeerConnection peer, PeerState state, BlockRequest request)
