@@ -67,7 +67,7 @@ public partial class TorrentHandle
         _announcer = new Announcer(_torrent.AnnounceList, _options.TrackerRetryInterval, _timeProvider);
 
         _pieceManager = new PieceManager(_torrent, new RequestsRegister(_options.RequestTimeout, _timeProvider));
-        _storage = new PieceStorage(DownloadPath, _torrent.PieceLength);
+        _storage = new PieceStorage(StoredFile.Place(_torrent, DownloadPath), _torrent.PieceLength);
         _uploader = new Uploader(_pieceManager, _storage, loggers.CreateLogger<Uploader>());
     }
 
@@ -84,23 +84,21 @@ public partial class TorrentHandle
     }
 
     // What an earlier run left on disk counts as ours once its hash matches: we neither download it again nor report it
-    // as left. Pieces lie in the file in order, so the first one the file does not hold whole ends the check.
+    // as left
     private async Task RestorePiecesAsync(CancellationToken stopping)
     {
-        var fileLength = _storage.ExistingLength();
+        byte[]? buffer = null;
         var restored = 0;
-        var buffer = new byte[Math.Min(_torrent.PieceLength, fileLength)];
-        for (var i = 0; i < _torrent.PieceCount; i++)
+        foreach (var i in _storage.PiecesOnDisk())
         {
+            buffer ??= new byte[Math.Min(_torrent.PieceLength, _torrent.TotalSize)];
             var size = (int)_pieceManager.GetPiece(i).Size;
-            if (i * _torrent.PieceLength + size > fileLength)
-                break;
             await _storage.ReadBlockAsync(i, 0, buffer.AsMemory(0, size), stopping);
             if (_pieceManager.TryRestorePiece(i, buffer.AsSpan(0, size)))
                 restored++;
         }
 
-        if (fileLength > 0)
+        if (buffer is not null)
             Log.PiecesRestored(_logger, restored, _torrent.PieceCount, DownloadPath);
     }
 
