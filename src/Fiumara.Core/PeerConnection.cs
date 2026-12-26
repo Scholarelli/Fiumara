@@ -124,7 +124,6 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
         {
             var lengthBuffer = new byte[4];
             var blockFrame = new byte[PeerMessageCodec.BlockFrameLength];
-            var receivedAnyMessage = false;
             while (!cancellationToken.IsCancellationRequested && _stream is { CanRead: true })
             {
                 silence.CancelAfter(peerTimeout);
@@ -153,14 +152,6 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                     return;
                 }
 
-                if (decodedMessage is PeerMessage.Bitfield && receivedAnyMessage)
-                {
-                    Log.LateBitfield(_logger, endpoint);
-                    Disconnect(DisconnectReason.Misbehaved);
-                    return;
-                }
-                receivedAnyMessage = true;
-
                 EngineEvent? engineEvent = decodedMessage switch
                 {
                     PeerMessage.Choke => new ChokeStateChanged(this, true),
@@ -168,6 +159,7 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
                     PeerMessage.Interested => new InterestedStateChanged(this, true),
                     PeerMessage.NotInterested => new InterestedStateChanged(this, false),
                     PeerMessage.Have have => OnHave(have.PieceIndex),
+                    // Only the first message can be one (BEP 3), but aria2 sends another instead of many haves
                     PeerMessage.Bitfield bitfield => OnBitfield(bitfield.Bits),
                     PeerMessage.Piece piece =>
                         new BlockReceived(this, piece.PieceIndex, piece.Offset, piece.Block, piece.Length),
@@ -349,9 +341,6 @@ public partial class PeerConnection(IPEndPoint endpoint, byte[] infoHash, string
 
         [LoggerMessage(3003, LogLevel.Warning, "Peer {Endpoint} sent a malformed message: {Error} Disconnecting.")]
         public static partial void MalformedMessage(ILogger logger, IPEndPoint endpoint, string error);
-
-        [LoggerMessage(3004, LogLevel.Warning, "Peer {Endpoint} sent a bitfield after other messages. Disconnecting.")]
-        public static partial void LateBitfield(ILogger logger, IPEndPoint endpoint);
 
         [LoggerMessage(3005, LogLevel.Information, "Peer {Endpoint} closed the connection.")]
         public static partial void ClosedByPeer(ILogger logger, IPEndPoint endpoint);
