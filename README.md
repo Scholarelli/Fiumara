@@ -18,6 +18,9 @@ Give it some time, let it grow.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
+- Speaks the extension protocol (BEP 10): tells the peers that know it our name, our port and how many requests we keep in
+  line, and never has more requests waiting at a peer than the peer says it keeps. It offers no extension yet. What a
+  peer sends is checked before it is parsed, because a few KB of nested lists could end the whole process.
 - Verifies every piece with SHA-1 and knows which pieces it has (verified and written to disk).
 - Finds the peers that send wrong data. The hash of a piece that fails does not say whose block was wrong, so the
   piece is then asked from one peer at a time: a peer that sent all of a failed piece is a liar, and so is one whose
@@ -99,7 +102,9 @@ Give it some time, let it grow.
 
 - [x] Endgame mode.
 - [ ] Fast extension (BEP 6).
-- [ ] Magnet links and metadata exchange (BEP 9, BEP 10).
-- [ ] DHT (BEP 5) and peer exchange (BEP 11).
+- [x] Extension protocol (BEP 10), which the next two need.
+- [ ] Magnet links and metadata exchange (BEP 9).
+- [ ] Peer exchange (BEP 11).
+- [ ] DHT (BEP 5).
 - [x] UDP trackers (BEP 15), over IPv4.
 - [ ] NAT traversal (UPnP, NAT-PMP), so that peers outside the local network can reach the listener.
