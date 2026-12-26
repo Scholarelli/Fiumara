@@ -99,12 +99,18 @@ public partial class TorrentHandle
 
         // The workers only read and hash: what we have changes below, from the loop as always
         var workers = new ParallelOptions { MaxDegreeOfParallelism = CheckWorkers, CancellationToken = stopping };
+        using var reading = new SemaphoreSlim(1);
         await Parallel.ForEachAsync(Enumerable.Range(0, wholePieces), workers, async (i, cancellation) =>
         {
             var piece = _pieceManager.GetPiece(i);
             using var buffer = MemoryPool<byte>.Shared.Rent((int)piece.Size);
             var data = buffer.Memory[..(int)piece.Size];
-            await _storage.ReadBlockAsync(i, 0, data, cancellation);
+
+            // One read at a time, because the storage is not made for more
+            await reading.WaitAsync(cancellation);
+            try { await _storage.ReadBlockAsync(i, 0, data, cancellation); }
+            finally { reading.Release(); }
+
             intact[i] = piece.Matches(data.Span);
         });
 
