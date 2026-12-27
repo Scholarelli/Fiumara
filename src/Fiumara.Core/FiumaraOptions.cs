@@ -34,7 +34,7 @@ public record FiumaraOptions : ISwarmOptions
     // Block requests kept in flight per peer: as many as it answers in about a second, within these limits. It gets the
     // minimum until we know its speed, and in the endgame. Above the maximum other clients may ignore them, as we do.
     public int MinPipelineSize { get; init; } = 3;
-    public int MaxPipelineSize { get; init; } = Uploader.MaxQueuedRequests;
+    public int MaxPipelineSize { get; init; } = Uploader.AnnouncedRequests;
 
     // How long a block request may stay unanswered before the block is handed to another peer
     public TimeSpan RequestTimeout { get; init; } = RequestsRegister.DefaultTimeout;

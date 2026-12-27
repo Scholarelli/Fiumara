@@ -9,7 +9,9 @@ namespace Fiumara.Core;
 internal sealed partial class Uploader(PieceManager pieces, PieceStorage storage, ILogger<Uploader> logger)
 {
     public const int MaxBlockLength = 16 * 1024;
-    public const int MaxQueuedRequests = 250;
+    // What we tell the peers. We keep more, because some ask for more all the same: aria2 for up to 256.
+    public const int AnnouncedRequests = 250;
+    public const int MaxQueuedRequests = 2 * AnnouncedRequests;
     // A peer that asks for a block in each of many pieces asks for the hashes of each of them too
     public const int MaxQueuedHashRequests = MaxQueuedRequests;
     public const int MaxMessagesInFlight = 4;

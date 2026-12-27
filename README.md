@@ -26,9 +26,10 @@ Give it some time, let it grow.
 - Hands expired requests to other peers and stops asking peers that snub us, disconnecting them after a while.
 - Accepts a block only from a peer it asked for it, a late answer included: any other block is discarded before it
   touches a piece or lifts a snub.
-- Speaks the extension protocol (BEP 10): tells the peers that know it our name, our port and how many requests we keep in
-  line, and never has more requests waiting at a peer than the peer says it keeps. It offers no extension yet. What a
-  peer sends is checked before it is parsed, because a few KB of nested lists could end the whole process.
+- Speaks the extension protocol (BEP 10): tells the peers that know it our name, our port and how many requests we keep
+  in line, and never has more requests waiting at a peer than the peer says it keeps. We really keep twice as many,
+  because some clients send more than we tell them. It offers no extension yet. What a peer sends is checked before it
+  is parsed, because a few KB of nested lists could end the whole process.
 - Verifies every piece and knows which pieces it has (verified and written to disk): with its SHA-1 in version 1, with
   the hash tree of its file in version 2, and with both in a hybrid.
 - Checks each block on its own in version 2. It asks a peer for the hashes of the blocks, and the tree tells whether

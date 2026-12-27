@@ -533,7 +533,7 @@ public partial class TorrentHandle
     private ExtendedHandshake DescribeOurselves(PeerState state) => new()
     {
         Client = Session.ClientName,
-        MaxRequests = Uploader.MaxQueuedRequests,
+        MaxRequests = Uploader.AnnouncedRequests,
         // A peer that called us knows the port already
         ListenPort = state.IsInbound ? null : _listenPort
     };
